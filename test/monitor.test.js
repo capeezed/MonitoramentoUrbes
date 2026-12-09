@@ -14,7 +14,7 @@ const OK = { ok: true, latencyMs: 2, error: null };
 const FAIL = { ok: false, latencyMs: null, error: 'Tempo limite excedido' };
 
 /** Ambiente com pinger controlado: cada alvo devolve o próximo resultado da sua fila. */
-function setup(dbPath = ':memory:') {
+function setup(dbPath = ':memory:', extraConfig = {}) {
   const store = openDb(dbPath);
   const queue = new Map(); // address -> [results]
   const calls = [];
@@ -25,6 +25,7 @@ function setup(dbPath = ':memory:') {
   };
   const config = {
     staleMs: 120_000, refreshMs: 30_000, intervalMs: 50, timeoutMs: 10, failThreshold: 3, adminToken: '',
+    ...extraConfig,
   };
   const monitor = new Monitor({
     store, pinger, intervalMs: config.intervalMs, timeoutMs: config.timeoutMs, log: { info() {}, error() {} },
@@ -305,18 +306,74 @@ test('histórico de pings: cada ping é gravado e aparece junto dos eventos; lim
   }
 });
 
-test('ADMIN_TOKEN restringe alterações, mas não a leitura', async () => {
-  const env = setup();
-  env.config.adminToken = 'segredo';
-  const { server, req } = await listen(env.app);
+test('login: sem sessão nada é visível; senha correta libera painel, API e alterações', async () => {
+  const env = setup(':memory:', { adminToken: 'segredo' });
+  const { server } = await listen(env.app);
+  const base = `http://127.0.0.1:${server.address().port}`;
+  const get = (url, headers = {}) => fetch(base + url, { headers, redirect: 'manual' });
+  const post = (url, body, headers = {}) => fetch(base + url, {
+    method: 'POST', headers: { 'Content-Type': 'application/json', ...headers }, body: JSON.stringify(body), redirect: 'manual',
+  });
   try {
-    assert.equal((await req('GET', '/api/targets')).status, 200);
-    const denied = await req('POST', '/api/targets', { name: 'A', address: '10.0.0.6' });
-    assert.equal(denied.status, 401);
-    const ok = await req('POST', '/api/targets', { name: 'A', address: '10.0.0.6' }, { 'X-Admin-Token': 'segredo' });
-    assert.equal(ok.status, 201);
+    // Sem login: página redireciona, API e tempo real negam
+    const page = await get('/');
+    assert.equal(page.status, 303);
+    assert.equal(page.headers.get('location'), '/login.html');
+    assert.equal((await get('/app.js')).status, 303);
+    assert.equal((await get('/api/targets')).status, 401);
+    assert.equal((await get('/api/events')).status, 401);
+    assert.equal((await get('/api/stream')).status, 401);
+    assert.equal((await post('/api/targets', { name: 'A', address: '10.0.0.6' })).status, 401);
+    assert.equal((await get('/login.html')).status, 200);
+    assert.equal((await get('/style.css')).status, 200);
+
+    // Senha errada
+    assert.equal((await post('/api/login', { password: 'errada' })).status, 401);
+
+    // Senha certa: cookie HttpOnly de sessão
+    const ok = await post('/api/login', { password: 'segredo' });
+    assert.equal(ok.status, 200);
+    const setCookie = ok.headers.get('set-cookie');
+    assert.match(setCookie, /HttpOnly/);
+    assert.match(setCookie, /SameSite=Strict/);
+    const cookie = setCookie.split(';')[0];
+
+    assert.equal((await get('/', { cookie })).status, 200);
+    assert.equal((await get('/api/targets', { cookie })).status, 200);
+    assert.equal((await post('/api/targets', { name: 'A', address: '10.0.0.6' }, { cookie })).status, 201);
+    assert.equal((await get('/login.html', { cookie })).status, 303); // já logado volta ao painel
+
+    // Cookie adulterado não vale
+    const forged = cookie.replace(/=(\d+)\./, (m, exp) => `=${Number(exp) + 1000}.`);
+    assert.equal((await get('/api/targets', { cookie: forged })).status, 401);
+
+    // Sair apaga o cookie
+    const out = await post('/api/logout', {}, { cookie });
+    assert.match(out.headers.get('set-cookie'), /Max-Age=0/);
+
+    // Automação continua possível com o cabeçalho
+    assert.equal((await get('/api/targets', { 'X-Admin-Token': 'segredo' })).status, 200);
   } finally {
     env.monitor.stop();
     server.close();
   }
+});
+
+test('login: bloqueia após 5 senhas erradas seguidas', async () => {
+  const env = setup(':memory:', { adminToken: 'segredo' });
+  const { server, req } = await listen(env.app);
+  try {
+    for (let i = 0; i < 5; i++) assert.equal((await req('POST', '/api/login', { password: 'x' })).status, 401);
+    const locked = await req('POST', '/api/login', { password: 'segredo' });
+    assert.equal(locked.status, 429);
+    assert.match(locked.body.error, /Muitas tentativas/);
+  } finally {
+    server.close();
+  }
+});
+
+test('8.8.8.8 só é aceito quando incluído em ALLOWED_NETWORKS', async () => {
+  const { assertAllowed } = require('../src/validation');
+  await assert.rejects(assertAllowed('8.8.8.8', buildAllowList('172.16.0.0/12')), /fora das redes autorizadas/);
+  await assertAllowed('8.8.8.8', buildAllowList('172.16.0.0/12,8.8.8.8/32,8.8.4.4/32'));
 });

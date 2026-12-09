@@ -37,8 +37,8 @@ Ele é local à máquina onde o monitor roda: o banco de desenvolvimento **não*
 | `PORT` | `3001` | Porta do painel |
 | `HOST` | `0.0.0.0` | Interface de escuta. Use `127.0.0.1` se o painel for publicado por um proxy reverso |
 | `DB_PATH` | `./data/monitor.db` | Arquivo SQLite do monitor |
-| `ALLOWED_NETWORKS` | redes privadas e loopback | Redes (CIDR, separadas por vírgula) que a TI autoriza monitorar, ex.: `172.16.0.0/12`. `*` desativa a restrição |
-| `ADMIN_TOKEN` | *(vazio)* | Chave exigida para cadastrar, editar, pausar ou reativar. Sem ela, qualquer pessoa com acesso ao painel pode alterar. **Defina na VM** |
+| `ALLOWED_NETWORKS` | redes privadas e loopback | Redes (CIDR, separadas por vírgula) que a TI autoriza monitorar, ex.: `172.16.0.0/12,8.8.8.8/32`. `*` desativa a restrição |
+| `PANEL_PASSWORD` | *(vazio)* | Senha da tela de login. Com ela, ver o painel, a lista de IPs e o histórico exige entrar com a senha. Sem ela, o painel fica aberto. **Defina na VM.** O nome antigo `ADMIN_TOKEN` continua aceito |
 | `PING_INTERVAL_MS` | `60000` | Intervalo entre pings de cada alvo |
 | `PING_TIMEOUT_MS` | `3000` | Tempo limite de cada ping |
 | `STALE_AFTER_MS` | `120000` | Sem resultado novo por esse tempo, o alvo ativo volta a **Sem dados** |
@@ -49,7 +49,7 @@ Ele é local à máquina onde o monitor roda: o banco de desenvolvimento **não*
 Exemplo no PowerShell:
 
 ```powershell
-$env:PORT = "3001"; $env:ALLOWED_NETWORKS = "172.16.0.0/12"; $env:ADMIN_TOKEN = "troque-esta-chave"; npm start
+$env:PORT = "3001"; $env:ALLOWED_NETWORKS = "172.16.0.0/12"; $env:PANEL_PASSWORD = "troque-esta-senha"; npm start
 ```
 
 ## Cadastro de equipamentos pelo painel
@@ -67,7 +67,29 @@ O servidor valida cada cadastro e mostra uma mensagem clara quando:
 - o hostname não resolve a partir do monitor;
 - o destino está fora de `ALLOWED_NETWORKS`.
 
-Se `ADMIN_TOKEN` estiver definido, o painel pede a chave na primeira alteração e a guarda só enquanto a aba estiver aberta.
+### Login
+
+Com `PANEL_PASSWORD` definido, quem abre o painel vê só a tela **Entrar** e precisa da senha do monitor. Sem a senha, ninguém vê os equipamentos, os IPs nem o histórico.
+
+- **Sessão:** depois de entrar, a sessão dura 12 horas. Ela fica em um cookie HttpOnly e continua valendo se o monitor reiniciar.
+- **Sair:** o botão **Sair** no topo encerra a sessão.
+- **Trocar a senha:** derruba todas as sessões abertas.
+- **Tentativas:** depois de 5 senhas erradas seguidas, o mesmo computador fica bloqueado por 1 minuto.
+- **Automação:** scripts podem usar a API enviando a senha no cabeçalho `X-Admin-Token`.
+- **HTTP sem criptografia:** a senha trafega sem criptografia na rede interna. Se o painel for publicado por um proxy reverso com HTTPS, ela passa a ir protegida.
+
+### Monitorar destinos externos (ex.: DNS do Google)
+
+Por padrão, o cadastro só aceita destinos de `ALLOWED_NETWORKS`. Para monitorar o DNS do Google:
+
+1. Inclua o IP na variável, por exemplo `ALLOWED_NETWORKS=172.16.0.0/12,8.8.8.8/32,8.8.4.4/32`. O script de instalação do Windows já usa esse valor por padrão.
+2. Cadastre **8.8.8.8** no painel, com o nome "DNS Google".
+
+O ping para 8.8.8.8 mostra se a VM consegue chegar à internet. Confirme antes, na VM, que o firewall e o proxy da rede permitem a saída de ICMP:
+
+```powershell
+ping -n 1 8.8.8.8
+```
 
 Ações na linha de cada equipamento:
 
@@ -144,7 +166,7 @@ Teste o ping, a partir da VM, para dois ou três destinos autorizados. Use pasta
    - Linux: `/opt/monitor-ping`
    - Windows: `C:\monitor-ping`
 2. Na pasta da VM, instale as dependências: `npm install --omit=dev`.
-3. Configure `PORT`, `ALLOWED_NETWORKS` e `ADMIN_TOKEN`. O banco será criado na VM na primeira execução.
+3. Configure `PORT`, `ALLOWED_NETWORKS` e `PANEL_PASSWORD`. O banco será criado na VM na primeira execução.
 4. Configure a inicialização automática.
 
 ### Linux (systemd)
@@ -153,7 +175,7 @@ Teste o ping, a partir da VM, para dois ou três destinos autorizados. Use pasta
 sudo useradd --system --home /opt/monitor-ping monitorping
 sudo chown -R monitorping: /opt/monitor-ping
 sudo cp deploy/monitor-ping.service /etc/systemd/system/
-echo 'ADMIN_TOKEN=troque-esta-chave' | sudo tee /etc/monitor-ping.env && sudo chmod 600 /etc/monitor-ping.env
+echo 'PANEL_PASSWORD=troque-esta-senha' | sudo tee /etc/monitor-ping.env && sudo chmod 600 /etc/monitor-ping.env
 sudo systemctl daemon-reload
 sudo systemctl enable --now monitor-ping
 sudo systemctl status monitor-ping
@@ -173,7 +195,7 @@ pm2 startup
 Em um PowerShell **como Administrador**, na pasta do projeto:
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File .\deploy\instalar-tarefa-windows.ps1 -Port 3001 -AllowedNetworks "172.16.0.0/12" -AdminToken "troque-esta-chave"
+powershell -ExecutionPolicy Bypass -File .\deploy\instalar-tarefa-windows.ps1 -Port 3001 -AllowedNetworks "172.16.0.0/12,8.8.8.8/32,8.8.4.4/32" -Senha "troque-esta-senha"
 ```
 
 ```powershell
