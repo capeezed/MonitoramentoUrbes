@@ -74,11 +74,27 @@
         <small class="field-error" data-for="name"></small>
       </label>
       <label class="field">
-        <span>IP ou hostname</span>
-        <input name="address" required placeholder="Ex.: 192.168.0.1 ou srv-arquivos" autocomplete="off" spellcheck="false">
-        <small class="hint" id="addressHint">Um único endereço por registro, sem http:// ou porta.</small>
-        <small class="field-error" data-for="address"></small>
+        <span>Verificação</span>
+        <select name="checkType" id="checkType">
+          <option value="ping">Ping (ICMP): o equipamento responde na rede</option>
+          <option value="tcp">Porta TCP: o serviço aceita conexão</option>
+          <option value="http">URL HTTP/HTTPS: o sistema web responde</option>
+        </select>
+        <small class="field-error" data-for="checkType"></small>
       </label>
+      <div class="field-row">
+        <label class="field grow">
+          <span id="addressLabel">IP ou hostname</span>
+          <input name="address" required placeholder="Ex.: 192.168.0.1 ou srv-arquivos" autocomplete="off" spellcheck="false">
+          <small class="hint" id="addressHint">Um único endereço por registro, sem http:// ou porta.</small>
+          <small class="field-error" data-for="address"></small>
+        </label>
+        <label class="field port" id="portField" hidden>
+          <span>Porta</span>
+          <input name="port" inputmode="numeric" placeholder="50063" autocomplete="off">
+          <small class="field-error" data-for="port"></small>
+        </label>
+      </div>
       <label class="field">
         <span>Tipo <em>(opcional)</em></span>
         <select name="type">

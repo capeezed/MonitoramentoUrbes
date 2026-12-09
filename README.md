@@ -40,7 +40,8 @@ Ele é local à máquina onde o monitor roda: o banco de desenvolvimento **não*
 | `ALLOWED_NETWORKS` | redes privadas e loopback | Redes (CIDR, separadas por vírgula) que a TI autoriza monitorar, ex.: `172.16.0.0/12,8.8.8.8/32`. `*` desativa a restrição |
 | `PANEL_PASSWORD` | *(vazio)* | Senha da tela de login. Com ela, ver o painel, a lista de IPs e o histórico exige entrar com a senha. Sem ela, o painel fica aberto. **Defina na VM.** O nome antigo `ADMIN_TOKEN` continua aceito |
 | `PING_INTERVAL_MS` | `60000` | Intervalo entre pings de cada alvo |
-| `PING_TIMEOUT_MS` | `3000` | Tempo limite de cada ping |
+| `PING_TIMEOUT_MS` | `3000` | Tempo limite do ping e da porta TCP |
+| `HTTP_TIMEOUT_MS` | `10000` | Tempo limite da verificação de URL |
 | `STALE_AFTER_MS` | `120000` | Sem resultado novo por esse tempo, o alvo ativo volta a **Sem dados** |
 | `FAIL_THRESHOLD` | `3` | Falhas seguidas para confirmar **Sem resposta** |
 | `CHECK_RETENTION_DAYS` | `30` | Por quantos dias guardar o resultado de cada ping. `0` guarda para sempre. Os eventos de mudança de status nunca são apagados |
@@ -82,7 +83,7 @@ Com `PANEL_PASSWORD` definido, quem abre o painel vê só a tela **Entrar** e pr
 
 Por padrão, o cadastro só aceita destinos de `ALLOWED_NETWORKS`. Para monitorar o DNS do Google:
 
-1. Inclua o IP na variável, por exemplo `ALLOWED_NETWORKS=172.16.0.0/12,8.8.8.8/32,8.8.4.4/32`. O script de instalação do Windows já usa esse valor por padrão.
+1. Inclua o IP na variável, por exemplo `ALLOWED_NETWORKS=172.16.0.0/12,8.8.8.8/32,8.8.4.4/32`. O script de instalação do Windows usa `*` (qualquer destino) por padrão; passe `-AllowedNetworks` para restringir.
 2. Cadastre **8.8.8.8** no painel, com o nome "DNS Google".
 
 O ping para 8.8.8.8 mostra se a VM consegue chegar à internet. Confirme antes, na VM, que o firewall e o proxy da rede permitem a saída de ICMP:
@@ -96,6 +97,31 @@ Ações na linha de cada equipamento:
 - **Editar**: altera nome, endereço ou tipo. Ao trocar o endereço, a contagem reinicia e o status fica **Sem dados** até o novo destino ser testado.
 - **Pausar / Reativar**: o equipamento pausado aparece como **Pausado**, sai da rotina de ping e mantém o histórico. Ao reativar, recebe um teste novo.
 - **Histórico**: filtra o histórico de mudanças desse equipamento.
+
+### Tipos de verificação
+
+Cada cadastro escolhe como será testado:
+
+| Verificação | Quando usar | Conta como OK |
+|---|---|---|
+| **Ping (ICMP)** | Equipamentos da rede: gateway, switches, servidores, VPN | O host respondeu ao ping |
+| **Porta TCP** | Serviços sem página web, como um autorizador, um banco de dados ou RDP. Informe o IP e a porta | A porta aceitou a conexão |
+| **URL HTTP/HTTPS** | Sistemas web e APIs. Informe a URL completa | A aplicação respondeu com status abaixo de 500 |
+
+Na verificação de URL:
+
+- Contam como OK o status 200, um redirecionamento para login, 401, 403 e 404, porque a aplicação respondeu. Um erro 5xx, um tempo esgotado ou uma conexão recusada contam como falha.
+- O certificado HTTPS não é validado, porque muitos sistemas usam HTTPS direto no IP.
+
+Use a verificação certa para cada caso. O ping só diz que a máquina está ligada: com a API fora do ar, ele continua respondendo. Vários serviços na mesma máquina (portas ou URLs diferentes) podem ser cadastrados separadamente.
+
+Exemplo de cadastro:
+
+| Nome | Verificação | Endereço |
+|---|---|---|
+| API de Recarga | URL | `https://191.242.202.33:6029/server-sigom/` |
+| Autorizador de Transações | Porta TCP | `201.48.152.98`, porta `50063` |
+| VPN | Ping | `191.242.203.38` |
 
 ### Histórico de pings
 
@@ -195,7 +221,7 @@ pm2 startup
 Em um PowerShell **como Administrador**, na pasta do projeto:
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File .\deploy\instalar-tarefa-windows.ps1 -Port 3001 -AllowedNetworks "172.16.0.0/12,8.8.8.8/32,8.8.4.4/32" -Senha "troque-esta-senha"
+powershell -ExecutionPolicy Bypass -File .\deploy\instalar-tarefa-windows.ps1 -Port 3001 -Senha "troque-esta-senha"
 ```
 
 ```powershell

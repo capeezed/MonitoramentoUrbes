@@ -52,11 +52,20 @@ function openDb(dbPath) {
   const db = new DatabaseSync(dbPath);
   db.exec('PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;');
   db.exec(SCHEMA);
+  migrate(db);
   return new Store(db);
 }
 
+/** Migrações simples para bancos criados por versões anteriores. */
+function migrate(db) {
+  const cols = db.prepare('PRAGMA table_info(targets)').all().map((c) => c.name);
+  if (!cols.includes('check_type')) {
+    db.exec("ALTER TABLE targets ADD COLUMN check_type TEXT NOT NULL DEFAULT 'ping'");
+  }
+}
+
 const UPDATABLE = new Set([
-  'name', 'address', 'type', 'paused', 'status', 'confirmed_state', 'consecutive_failures',
+  'name', 'address', 'check_type', 'type', 'paused', 'status', 'confirmed_state', 'consecutive_failures',
   'status_changed_at', 'down_since', 'last_check_at', 'last_check_ok', 'last_check_error',
   'last_latency_ms', 'last_success_at',
 ]);
@@ -77,11 +86,11 @@ class Store {
   findByAddress(address) {
     return this.db.prepare('SELECT * FROM targets WHERE address = ?').get(address);
   }
-  insertTarget({ name, address, type }, now) {
+  insertTarget({ name, address, type, checkType = 'ping' }, now) {
     const r = this.db
-      .prepare(`INSERT INTO targets (name, address, type, status, created_at, updated_at)
-                VALUES (?, ?, ?, 'sem_dados', ?, ?)`)
-      .run(name, address, type || null, now, now);
+      .prepare(`INSERT INTO targets (name, address, type, check_type, status, created_at, updated_at)
+                VALUES (?, ?, ?, ?, 'sem_dados', ?, ?)`)
+      .run(name, address, type || null, checkType, now, now);
     return Number(r.lastInsertRowid);
   }
   updateTarget(id, fields, now) {
@@ -103,12 +112,12 @@ class Store {
     const lim = Math.min(Math.max(Number(limit) || 200, 1), 1000);
     if (targetId) {
       return this.db
-        .prepare(`SELECT e.*, t.name AS target_name FROM events e JOIN targets t ON t.id = e.target_id
+        .prepare(`SELECT e.*, t.name AS target_name, t.check_type FROM events e JOIN targets t ON t.id = e.target_id
                   WHERE e.target_id = ? ORDER BY e.at DESC, e.id DESC LIMIT ?`)
         .all(targetId, lim);
     }
     return this.db
-      .prepare(`SELECT e.*, t.name AS target_name FROM events e JOIN targets t ON t.id = e.target_id
+      .prepare(`SELECT e.*, t.name AS target_name, t.check_type FROM events e JOIN targets t ON t.id = e.target_id
                 ORDER BY e.at DESC, e.id DESC LIMIT ?`)
       .all(lim);
   }
@@ -129,7 +138,7 @@ class Store {
     // Cada lado limitado antes da união para usar os índices.
     return this.db
       .prepare(`
-        SELECT x.*, t.name AS target_name FROM (
+        SELECT x.*, t.name AS target_name, t.check_type FROM (
           SELECT * FROM (SELECT 'e' AS kind, id, target_id, type, at, address, detail, NULL AS latency_ms
                          FROM events ${where} ORDER BY at DESC, id DESC LIMIT ?)
           UNION ALL

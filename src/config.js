@@ -19,7 +19,8 @@ function loadConfig() {
     host: process.env.HOST || '0.0.0.0',
     dbPath: path.resolve(process.env.DB_PATH || path.join(__dirname, '..', 'data', 'monitor.db')),
     intervalMs: int('PING_INTERVAL_MS', 60_000),
-    timeoutMs: int('PING_TIMEOUT_MS', 3_000),
+    timeoutMs: int('PING_TIMEOUT_MS', 3_000), // ping e porta TCP
+    httpTimeoutMs: int('HTTP_TIMEOUT_MS', 10_000),
     staleMs: int('STALE_AFTER_MS', 120_000),
     failThreshold: int('FAIL_THRESHOLD', 3),
     refreshMs: int('PANEL_REFRESH_MS', 30_000),

@@ -1,7 +1,7 @@
 'use strict';
 const { loadConfig } = require('./config');
 const { openDb } = require('./db');
-const { ping } = require('./pinger');
+const { runCheck } = require('./checks');
 const { Monitor } = require('./monitor');
 const { createApp } = require('./server');
 const { buildAllowList } = require('./validation');
@@ -11,7 +11,8 @@ const allowList = buildAllowList(config.allowedNetworks);
 const store = openDb(config.dbPath);
 const monitor = new Monitor({
   store,
-  pinger: ping,
+  pinger: (address, timeoutMs, target) =>
+    runCheck(target, { timeoutMs: config.timeoutMs, httpTimeoutMs: config.httpTimeoutMs }),
   intervalMs: config.intervalMs,
   timeoutMs: config.timeoutMs,
   failThreshold: config.failThreshold,

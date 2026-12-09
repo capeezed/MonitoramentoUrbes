@@ -38,7 +38,7 @@ function applyResult(target, result, nowIso, failThreshold = 3) {
         fields.down_since = nowIso;
         events.push({
           type: 'sem_resposta',
-          detail: `${failures} pings consecutivos sem resposta (${fields.last_check_error})`,
+          detail: `${failures} testes consecutivos sem resposta (${fields.last_check_error})`,
         });
       }
       // Se já estava confirmado como "Sem resposta" (ex.: antes de reiniciar), mantém down_since e não repete o evento.
@@ -144,7 +144,7 @@ class Monitor extends EventEmitter {
     this.inFlight.add(key);
     let result;
     try {
-      result = await this.pinger(target.address, this.timeoutMs);
+      result = await this.pinger(target.address, this.timeoutMs, target);
     } catch (e) {
       result = { ok: false, latencyMs: null, error: e.message || 'Erro ao executar ping' };
     } finally {
@@ -154,7 +154,7 @@ class Monitor extends EventEmitter {
     if (!this.running || this.generations.get(id) !== gen) return;
     try {
       const fresh = this.store.getTarget(id);
-      if (!fresh || fresh.paused || fresh.address !== target.address) return;
+      if (!fresh || fresh.paused || fresh.address !== target.address || fresh.check_type !== target.check_type) return;
       this.record(fresh, result);
     } catch (e) {
       this.log.error(`[monitor] erro ao gravar resultado do alvo ${id}:`, e);

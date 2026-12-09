@@ -23,6 +23,7 @@ function createApp({ store, monitor, config, allowList, lookup }) {
       id: t.id,
       name: t.name,
       address: t.address,
+      checkType: t.check_type || 'ping',
       type: t.type,
       paused: !!t.paused,
       status: displayStatus(t, monitor.now().getTime(), config.staleMs),
@@ -58,6 +59,7 @@ function createApp({ store, monitor, config, allowList, lookup }) {
       refreshMs: config.refreshMs,
       intervalMs: config.intervalMs,
       timeoutMs: config.timeoutMs,
+      httpTimeoutMs: config.httpTimeoutMs,
       failThreshold: config.failThreshold,
       types: TYPES,
     });
@@ -78,7 +80,7 @@ function createApp({ store, monitor, config, allowList, lookup }) {
   api.post('/targets', async (req, res) => {
     const data = validateFields(req.body);
     assertUnique(data.address);
-    await assertAllowed(data.address, allowList, lookup);
+    await assertAllowed(data.host, allowList, lookup);
     const now = nowIso();
     const id = store.tx(() => {
       const newId = store.insertTarget(data, now);
@@ -93,7 +95,7 @@ function createApp({ store, monitor, config, allowList, lookup }) {
   api.put('/targets/:id', async (req, res) => {
     const t = getOr404(req.params.id);
     const data = validateFields(req.body);
-    const addressChanged = data.address !== t.address;
+    const addressChanged = data.address !== t.address || data.checkType !== (t.check_type || 'ping');
     const now = nowIso();
     const fields = { name: data.name, type: data.type };
     const changes = [];
@@ -101,10 +103,11 @@ function createApp({ store, monitor, config, allowList, lookup }) {
     if ((data.type || null) !== (t.type || null)) changes.push(`tipo ${t.type || '—'} → ${data.type || '—'}`);
     if (addressChanged) {
       assertUnique(data.address, t.id);
-      await assertAllowed(data.address, allowList, lookup);
-      changes.push(`endereço ${t.address} → ${data.address}`);
+      await assertAllowed(data.host, allowList, lookup);
+      changes.push(`verificação ${t.check_type || 'ping'} ${t.address} → ${data.checkType} ${data.address}`);
       Object.assign(fields, {
         address: data.address,
+        check_type: data.checkType,
         status: 'sem_dados',
         confirmed_state: null,
         consecutive_failures: 0,

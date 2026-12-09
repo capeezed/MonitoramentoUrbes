@@ -45,12 +45,58 @@ function validateFields(body) {
   const name = String(body?.name ?? '').trim();
   if (!name) throw new ValidationError('name', 'Informe o nome do equipamento.');
   if (name.length > 80) throw new ValidationError('name', 'O nome deve ter no máximo 80 caracteres.');
-  const address = normalizeAddress(body?.address);
   let type = String(body?.type ?? '').trim();
   if (type && !TYPES.includes(type)) {
     throw new ValidationError('type', `Tipo inválido. Use: ${TYPES.join(', ')} ou deixe em branco.`);
   }
-  return { name, address, type: type || null };
+  const checkType = String(body?.checkType || 'ping').trim().toLowerCase();
+  let address;
+  let host;
+  if (checkType === 'ping') {
+    address = host = normalizeAddress(body?.address);
+  } else if (checkType === 'tcp') {
+    ({ address, host } = normalizeTcp(body?.address, body?.port));
+  } else if (checkType === 'http') {
+    ({ address, host } = normalizeUrl(body?.address));
+  } else {
+    throw new ValidationError('checkType', 'Verificação inválida. Use Ping, Porta TCP ou URL HTTP/HTTPS.');
+  }
+  return { name, address, host, type: type || null, checkType };
+}
+
+/** Porta TCP: aceita host + porta separados, ou "host:porta" no mesmo campo. */
+function normalizeTcp(rawAddress, rawPort) {
+  let a = String(rawAddress ?? '').trim();
+  let p = String(rawPort ?? '').trim();
+  const m = /^\[([^\]]+)\]:(\d+)$/.exec(a) || (net.isIP(a) === 6 ? null : /^([^:\s]+):(\d+)$/.exec(a));
+  if (m) {
+    if (p && p !== m[2]) throw new ValidationError('port', 'A porta informada no endereço é diferente do campo Porta.');
+    a = m[1];
+    p = m[2];
+  }
+  const host = normalizeAddress(a);
+  if (!p) throw new ValidationError('port', 'Informe a porta TCP.');
+  const port = Number(p);
+  if (!/^\d+$/.test(p) || port < 1 || port > 65535) throw new ValidationError('port', 'Porta inválida. Use um número de 1 a 65535.');
+  return { host, port, address: `${net.isIP(host) === 6 ? `[${host}]` : host}:${port}` };
+}
+
+/** URL HTTP/HTTPS completa (ex.: https://191.242.202.33:6029/ao/). */
+function normalizeUrl(raw) {
+  const s = String(raw ?? '').trim();
+  if (!s) throw new ValidationError('address', 'Informe a URL.');
+  if (/\s/.test(s)) throw new ValidationError('address', 'Informe apenas uma URL por registro.');
+  if (!/^https?:\/\//i.test(s)) throw new ValidationError('address', 'Informe a URL completa, começando com http:// ou https://.');
+  let u;
+  try {
+    u = new URL(s);
+  } catch {
+    throw new ValidationError('address', 'URL inválida.');
+  }
+  if (u.username || u.password) throw new ValidationError('address', 'Não coloque usuário ou senha na URL.');
+  const host = normalizeAddress(u.hostname.replace(/^\[|\]$/g, ''));
+  u.hash = '';
+  return { host, address: u.toString() };
 }
 
 /** Lista de redes autorizadas (CIDR). "*" desativa a restrição. */

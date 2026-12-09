@@ -372,6 +372,82 @@ test('login: bloqueia após 5 senhas erradas seguidas', async () => {
   }
 });
 
+test('validação por tipo: porta TCP e URL HTTP/HTTPS', () => {
+  const { validateFields } = require('../src/validation');
+  const tcp = validateFields({ name: 'Autorizador', checkType: 'tcp', address: '201.48.152.98', port: '50063' });
+  assert.equal(tcp.address, '201.48.152.98:50063');
+  assert.equal(tcp.host, '201.48.152.98');
+  assert.equal(validateFields({ name: 'A', checkType: 'tcp', address: '201.48.152.98:50063' }).address, '201.48.152.98:50063');
+  assert.throws(() => validateFields({ name: 'A', checkType: 'tcp', address: '10.0.0.1' }), /porta/i);
+  assert.throws(() => validateFields({ name: 'A', checkType: 'tcp', address: '10.0.0.1', port: '70000' }), /Porta inválida/);
+
+  const web = validateFields({ name: 'Stage Five', checkType: 'http', address: 'https://191.242.202.33:6029/ao/' });
+  assert.equal(web.address, 'https://191.242.202.33:6029/ao/');
+  assert.equal(web.host, '191.242.202.33');
+  assert.throws(() => validateFields({ name: 'A', checkType: 'http', address: '191.242.202.33:6029' }), /http:\/\//);
+  assert.throws(() => validateFields({ name: 'A', checkType: 'http', address: 'ftp://x' }), /http:\/\//);
+  assert.throws(() => validateFields({ name: 'A', checkType: 'smtp', address: 'x' }), /Verificação inválida/);
+});
+
+test('checagens reais: porta TCP aberta/fechada e HTTP 200/302/500', async () => {
+  const net = require('node:net');
+  const http = require('node:http');
+  const { runCheck } = require('../src/checks');
+  const tcpServer = net.createServer((s) => s.end()).listen(0, '127.0.0.1');
+  await new Promise((r) => tcpServer.once('listening', r));
+  const port = tcpServer.address().port;
+  const web = http.createServer((req, res) => {
+    if (req.url === '/erro') { res.statusCode = 500; return res.end(); }
+    if (req.url === '/login') { res.statusCode = 302; res.setHeader('Location', '/x'); return res.end(); }
+    res.end('ok');
+  }).listen(0, '127.0.0.1');
+  await new Promise((r) => web.once('listening', r));
+  const base = `http://127.0.0.1:${web.address().port}`;
+  try {
+    const open = await runCheck({ check_type: 'tcp', address: `127.0.0.1:${port}` }, { timeoutMs: 2000 });
+    assert.equal(open.ok, true);
+    assert.ok(open.latencyMs >= 0);
+    tcpServer.close();
+    await new Promise((r) => setTimeout(r, 50));
+    const closed = await runCheck({ check_type: 'tcp', address: `127.0.0.1:${port}` }, { timeoutMs: 2000 });
+    assert.equal(closed.ok, false);
+    assert.match(closed.error, /recusada|Tempo/);
+
+    assert.equal((await runCheck({ check_type: 'http', address: `${base}/` }, { httpTimeoutMs: 2000 })).ok, true);
+    assert.equal((await runCheck({ check_type: 'http', address: `${base}/login` }, { httpTimeoutMs: 2000 })).ok, true);
+    const bad = await runCheck({ check_type: 'http', address: `${base}/erro` }, { httpTimeoutMs: 2000 });
+    assert.equal(bad.ok, false);
+    assert.equal(bad.error, 'HTTP 500');
+  } finally {
+    tcpServer.close();
+    web.close();
+  }
+});
+
+test('API: cadastra porta TCP e URL; mesma máquina em portas diferentes não conflita', async () => {
+  const env = setup();
+  const { server, req } = await listen(env.app);
+  try {
+    const a = await req('POST', '/api/targets', { name: 'Serviço A', checkType: 'tcp', address: '10.0.0.20', port: 6029 });
+    assert.equal(a.status, 201);
+    assert.equal(a.body.checkType, 'tcp');
+    assert.equal(a.body.address, '10.0.0.20:6029');
+    const b = await req('POST', '/api/targets', { name: 'Serviço B', checkType: 'tcp', address: '10.0.0.20', port: 6028 });
+    assert.equal(b.status, 201);
+    const p = await req('POST', '/api/targets', { name: 'Host', address: '10.0.0.20' });
+    assert.equal(p.status, 201);
+    const u = await req('POST', '/api/targets', { name: 'Web', checkType: 'http', address: 'https://10.0.0.20:6029/ao/' });
+    assert.equal(u.status, 201);
+    const dup = await req('POST', '/api/targets', { name: 'Dup', checkType: 'tcp', address: '10.0.0.20:6029' });
+    assert.equal(dup.status, 409);
+    const e = await req('PUT', `/api/targets/${p.body.id}`, { name: 'Host', checkType: 'tcp', address: '10.0.0.20', port: 22 });
+    assert.equal(e.body.checkType, 'tcp');
+    assert.equal(e.body.status, 'sem_dados');
+  } finally {
+    server.close();
+  }
+});
+
 test('8.8.8.8 só é aceito quando incluído em ALLOWED_NETWORKS', async () => {
   const { assertAllowed } = require('../src/validation');
   await assert.rejects(assertAllowed('8.8.8.8', buildAllowList('172.16.0.0/12')), /fora das redes autorizadas/);

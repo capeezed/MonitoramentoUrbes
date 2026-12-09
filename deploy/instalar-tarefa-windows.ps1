@@ -1,10 +1,11 @@
 # Registra o Monitor de Ping como tarefa agendada que inicia junto com o Windows (conta SYSTEM).
 # Execute em um PowerShell como Administrador, a partir da pasta do projeto na VM:
-#   powershell -ExecutionPolicy Bypass -File .\deploy\instalar-tarefa-windows.ps1 -Port 3001 -AllowedNetworks "172.16.0.0/12,8.8.8.8/32" -AdminToken "SENHA"
+#   powershell -ExecutionPolicy Bypass -File .\deploy\instalar-tarefa-windows.ps1 -Port 3001 -Senha "SENHA"
 # -AdminToken (ou -Senha) é a senha da tela de login do painel.
 param(
   [int]$Port = 3001,
-  [string]$AllowedNetworks = "172.16.0.0/12,8.8.8.8/32,8.8.4.4/32",
+  # "*" libera qualquer destino; para restringir, passe redes CIDR, ex.: "172.16.0.0/12,8.8.8.8/32"
+  [string]$AllowedNetworks = "*",
   [Alias("Senha")][string]$AdminToken = "",
   [string]$TaskName = "MonitorPing"
 )
