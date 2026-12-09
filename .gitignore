@@ -1,0 +1,8 @@
+node_modules/
+data/
+*.db
+*.db-wal
+*.db-shm
+.env
+# gerado na VM pelo instalar-tarefa-windows.ps1 (contém a ADMIN_TOKEN)
+deploy/iniciar.cmd

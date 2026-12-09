@@ -1,0 +1,17 @@
+{
+  "name": "monitor-ping",
+  "version": "0.1.0",
+  "description": "Monitor de Ping da Urbes - painel interno de disponibilidade por ICMP",
+  "main": "src/index.js",
+  "private": true,
+  "scripts": {
+    "start": "node src/index.js",
+    "test": "node --test test/"
+  },
+  "engines": {
+    "node": ">=22.13.0"
+  },
+  "dependencies": {
+    "express": "^5.1.0"
+  }
+}

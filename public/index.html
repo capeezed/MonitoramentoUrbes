@@ -1,0 +1,110 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Monitor de Ping</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header class="top">
+    <div>
+      <h1>Monitor de Ping</h1>
+      <p class="sub" id="subtitle">Equipamentos da rede interna</p>
+    </div>
+    <div class="top-actions">
+      <span class="live off" id="live">Conectando…</span>
+      <span class="updated" id="updated" aria-live="polite"></span>
+      <button type="button" class="btn ghost" id="refreshBtn" title="Atualizar agora">Atualizar</button>
+      <button type="button" class="btn primary" id="addBtn">Adicionar equipamento</button>
+    </div>
+  </header>
+
+  <main>
+    <section class="summary" id="summary" aria-label="Resumo"></section>
+
+    <div class="banner error" id="loadError" hidden></div>
+
+    <section class="card">
+      <div class="table-wrap">
+        <table class="targets">
+          <thead>
+            <tr>
+              <th>Equipamento</th>
+              <th>Endereço</th>
+              <th>Status</th>
+              <th class="num">Latência</th>
+              <th>Última verificação</th>
+              <th class="actions-col"><span class="sr">Ações</span></th>
+            </tr>
+          </thead>
+          <tbody id="rows"></tbody>
+        </table>
+      </div>
+      <p class="empty" id="empty" hidden>Nenhum equipamento cadastrado. Use <strong>Adicionar equipamento</strong> para começar pelo gateway e dois ou três servidores.</p>
+    </section>
+
+    <section class="card history">
+      <div class="history-head">
+        <h2>Histórico de mudanças</h2>
+        <label class="filter">
+          <span>Equipamento</span>
+          <select id="historyFilter"><option value="">Todos</option></select>
+        </label>
+      </div>
+      <ol class="events" id="events"></ol>
+      <p class="empty" id="eventsEmpty" hidden>Nenhum evento registrado ainda.</p>
+    </section>
+  </main>
+
+  <dialog id="formDialog" aria-labelledby="formTitle">
+    <form id="targetForm" method="dialog" novalidate>
+      <h2 id="formTitle">Adicionar equipamento</h2>
+      <div class="banner error" id="formError" hidden></div>
+      <label class="field">
+        <span>Nome</span>
+        <input name="name" required maxlength="80" placeholder="Ex.: Servidor de arquivos, Gateway, Switch da recepção" autocomplete="off">
+        <small class="field-error" data-for="name"></small>
+      </label>
+      <label class="field">
+        <span>IP ou hostname</span>
+        <input name="address" required placeholder="Ex.: 192.168.0.1 ou srv-arquivos" autocomplete="off" spellcheck="false">
+        <small class="hint" id="addressHint">Um único endereço por registro, sem http:// ou porta.</small>
+        <small class="field-error" data-for="address"></small>
+      </label>
+      <label class="field">
+        <span>Tipo <em>(opcional)</em></span>
+        <select name="type">
+          <option value="">—</option>
+          <option>Servidor</option>
+          <option>Equipamento de rede</option>
+          <option>Outro</option>
+        </select>
+        <small class="field-error" data-for="type"></small>
+      </label>
+      <div class="dialog-actions">
+        <button type="button" class="btn ghost" id="cancelBtn">Cancelar</button>
+        <button type="submit" class="btn primary" id="saveBtn">Salvar</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="tokenDialog" aria-labelledby="tokenTitle">
+    <form id="tokenForm" method="dialog">
+      <h2 id="tokenTitle">Chave de administração</h2>
+      <p class="muted">O cadastro é restrito aos responsáveis pelo painel. Informe a chave configurada no monitor.</p>
+      <div class="banner error" id="tokenError" hidden></div>
+      <label class="field">
+        <span>Chave</span>
+        <input type="password" name="token" required autocomplete="off">
+      </label>
+      <div class="dialog-actions">
+        <button type="button" class="btn ghost" id="tokenCancel">Cancelar</button>
+        <button type="submit" class="btn primary">Continuar</button>
+      </div>
+    </form>
+  </dialog>
+
+  <script src="app.js"></script>
+</body>
+</html>

@@ -1,0 +1,207 @@
+# Monitor de Ping da Urbes
+
+Painel web interno que mostra à TI quais equipamentos respondem a ping (ICMP) e quando deixaram de responder.
+É um projeto independente: tem pasta, processo, porta e banco SQLite próprios, e não altera a aplicação, o banco, a porta nem a configuração do HelpDesk.
+
+- Um único processo Node.js serve o painel e executa os pings em segundo plano.
+- Cada equipamento recebe um ping logo após o cadastro e depois a cada 60 s, com timeout de 3 s.
+- O painel se atualiza **em tempo real**, sem precisar de F5:
+  - O servidor avisa o navegador por Server-Sent Events (`/api/stream`) a cada resultado de ping ou alteração de cadastro.
+  - O indicador **Tempo real** no topo mostra que a conexão está ativa.
+  - Se a conexão cair, o painel continua se atualizando a cada 30 s e reconecta sozinho.
+- Mudanças de status ficam gravadas em SQLite (`data/monitor.db`).
+
+## Requisitos
+
+- **Node.js 22.13 ou mais recente.** O banco usa o módulo `node:sqlite`, que já vem no Node, então não é preciso compilar nada.
+- Comando `ping` do sistema: o Windows já tem. No Linux, instale `iputils-ping`. O monitor detecta o sistema e usa os parâmetros certos:
+  - Windows: `-n 1 -w 3000`
+  - Linux: `-c 1 -W 3`
+- Uma porta livre na VM (padrão `3001`).
+
+## Instalação local (desenvolvimento)
+
+```powershell
+cd monitor-ping
+npm install
+npm start
+```
+
+Abra `http://localhost:3001`. O banco é criado automaticamente em `data/monitor.db` na primeira execução.
+Ele é local à máquina onde o monitor roda: o banco de desenvolvimento **não** deve ser copiado para a VM.
+
+### Configuração (variáveis de ambiente)
+
+| Variável | Padrão | Uso |
+|---|---|---|
+| `PORT` | `3001` | Porta do painel |
+| `HOST` | `0.0.0.0` | Interface de escuta. Use `127.0.0.1` se o painel for publicado por um proxy reverso |
+| `DB_PATH` | `./data/monitor.db` | Arquivo SQLite do monitor |
+| `ALLOWED_NETWORKS` | redes privadas e loopback | Redes (CIDR, separadas por vírgula) que a TI autoriza monitorar, ex.: `172.16.0.0/12`. `*` desativa a restrição |
+| `ADMIN_TOKEN` | *(vazio)* | Chave exigida para cadastrar, editar, pausar ou reativar. Sem ela, qualquer pessoa com acesso ao painel pode alterar. **Defina na VM** |
+| `PING_INTERVAL_MS` | `60000` | Intervalo entre pings de cada alvo |
+| `PING_TIMEOUT_MS` | `3000` | Tempo limite de cada ping |
+| `STALE_AFTER_MS` | `120000` | Sem resultado novo por esse tempo, o alvo ativo volta a **Sem dados** |
+| `FAIL_THRESHOLD` | `3` | Falhas seguidas para confirmar **Sem resposta** |
+| `PANEL_REFRESH_MS` | `30000` | Atualização de reserva do painel. O normal é o tempo real |
+
+Exemplo no PowerShell:
+
+```powershell
+$env:PORT = "3001"; $env:ALLOWED_NETWORKS = "172.16.0.0/12"; $env:ADMIN_TOKEN = "troque-esta-chave"; npm start
+```
+
+## Cadastro de equipamentos pelo painel
+
+1. Clique em **Adicionar equipamento**.
+2. Informe **Nome** (ex.: *Gateway*, *Servidor de arquivos*, *Switch da recepção*) e **IP ou hostname**. Cada registro aceita um único endereço.
+3. Se quiser, escolha o **Tipo**: Servidor, Equipamento de rede ou Outro.
+4. Clique em **Salvar**. O equipamento aparece na hora como **Sem dados**, recebe o primeiro ping e o resultado aparece em alguns segundos.
+
+O servidor valida cada cadastro e mostra uma mensagem clara quando:
+
+- o endereço é inválido ou tem mais de um destino;
+- inclui `http://`, uma porta ou uma máscara;
+- já está cadastrado;
+- o hostname não resolve a partir do monitor;
+- o destino está fora de `ALLOWED_NETWORKS`.
+
+Se `ADMIN_TOKEN` estiver definido, o painel pede a chave na primeira alteração e a guarda só enquanto a aba estiver aberta.
+
+Ações na linha de cada equipamento:
+
+- **Editar**: altera nome, endereço ou tipo. Ao trocar o endereço, a contagem reinicia e o status fica **Sem dados** até o novo destino ser testado.
+- **Pausar / Reativar**: o equipamento pausado aparece como **Pausado**, sai da rotina de ping e mantém o histórico. Ao reativar, recebe um teste novo.
+- **Histórico**: filtra o histórico de mudanças desse equipamento.
+
+## Regras de status
+
+| Status | Quando aparece |
+|---|---|
+| **Respondendo** | O último ping teve resposta. Mostra a latência do último sucesso e o horário da verificação. |
+| **Sem resposta** | Três pings consecutivos falharam. Mostra desde quando a falha foi confirmada. |
+| **Sem dados** | O alvo aguarda um teste após cadastro, troca de endereço, reativação ou início da aplicação; ou ficou mais de 2 minutos sem resultado. |
+| **Pausado** | Fora da rotina de ping. |
+
+- Uma ou duas falhas seguidas mantêm o estado anterior. A falha aparece em **Última verificação**, com a contagem (ex.: “Falha recente (1 de 3)”).
+- O monitor registra um evento ao entrar em **Sem resposta** e outro ao **voltar a responder**, sem repetir eventos enquanto o estado não muda.
+- O histórico também registra cadastro, edição, pausa e reativação.
+- Ao reiniciar, todos os alvos aparecem como **Sem dados** até o próximo teste.
+  - Um alvo que já estava em **Sem resposta** antes do reinício e continua sem responder não gera um novo evento de queda: o horário original é mantido.
+  - Se ele voltar a responder, o monitor registra o retorno.
+
+## Teste de funcionamento
+
+Testes automatizados das regras de status, da validação e da API:
+
+```powershell
+npm test
+```
+
+Roteiro manual de validação:
+
+1. **Cadastro.** Cadastre `127.0.0.1` (ou o gateway). Ele aparece como **Sem dados** e passa a **Respondendo** em poucos segundos, com latência e horário.
+2. **Validação.**
+   - Tente cadastrar o mesmo endereço de novo: aparece o erro *já está cadastrado*.
+   - Tente `10.0.0.1, 10.0.0.2` ou `999.1.1.1`: aparece o erro de endereço inválido.
+3. **Queda.** Cadastre um IP autorizado que não responde, como um endereço livre da rede.
+   - A 1ª e a 2ª falha aparecem em **Última verificação** e o status não muda.
+   - Na 3ª falha (cerca de 2 minutos), o status passa a **Sem resposta** e o histórico ganha **um** evento.
+   - Para acelerar em desenvolvimento, use `$env:PING_INTERVAL_MS = "5000"`.
+4. **Retorno.** Edite esse equipamento para um IP que responde. O status volta a **Sem dados** e depois mostra **Respondendo**. O retorno após uma falha confirmada no mesmo endereço gera **um** evento *Voltou a responder*.
+5. **Pausa.** Pause um equipamento: o horário da última verificação para de avançar e o histórico continua visível. Reative: um teste novo é feito.
+6. **Reinício.** Pare o processo (Ctrl+C) e inicie de novo. Os cadastros e o histórico continuam, e todos aparecem como **Sem dados** até o novo teste.
+
+Antes do piloto, confirme **a partir da VM** que os destinos aceitam ICMP:
+
+```powershell
+ping -n 1 -w 3000 172.16.8.1
+```
+
+## Implantação na VM do HelpDesk (etapa manual)
+
+O deploy é manual. Antes, levante:
+
+- o sistema operacional da VM;
+- a versão do Node.js (`node -v`, precisa ser ≥ 22.13);
+- o gerenciador de processos em uso;
+- uma porta livre (ex.: `3001`).
+
+Teste o ping, a partir da VM, para dois ou três destinos autorizados. Use pasta, porta e banco próprios: não reaproveite nada do HelpDesk.
+
+1. Copie a pasta do projeto **sem** `node_modules` e **sem** `data/`. Destinos sugeridos:
+   - Linux: `/opt/monitor-ping`
+   - Windows: `C:\monitor-ping`
+2. Na pasta da VM, instale as dependências: `npm install --omit=dev`.
+3. Configure `PORT`, `ALLOWED_NETWORKS` e `ADMIN_TOKEN`. O banco será criado na VM na primeira execução.
+4. Configure a inicialização automática.
+
+### Linux (systemd)
+
+```bash
+sudo useradd --system --home /opt/monitor-ping monitorping
+sudo chown -R monitorping: /opt/monitor-ping
+sudo cp deploy/monitor-ping.service /etc/systemd/system/
+echo 'ADMIN_TOKEN=troque-esta-chave' | sudo tee /etc/monitor-ping.env && sudo chmod 600 /etc/monitor-ping.env
+sudo systemctl daemon-reload
+sudo systemctl enable --now monitor-ping
+sudo systemctl status monitor-ping
+journalctl -u monitor-ping -f
+```
+
+Ajuste no `.service` o caminho do `node` (`which node`), a porta e `ALLOWED_NETWORKS`. Se usar PM2, o equivalente é:
+
+```bash
+pm2 start src/index.js --name monitor-ping
+pm2 save
+pm2 startup
+```
+
+### Windows (tarefa agendada na inicialização)
+
+Em um PowerShell **como Administrador**, na pasta do projeto:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\deploy\instalar-tarefa-windows.ps1 -Port 3001 -AllowedNetworks "172.16.0.0/12" -AdminToken "troque-esta-chave"
+```
+
+```powershell
+Start-ScheduledTask -TaskName MonitorPing
+```
+
+O log fica em `data\monitor.log`. Libere a porta no firewall apenas para a rede da TI. O script mostra o comando `New-NetFirewallRule` sugerido.
+
+### Proxy reverso (opcional)
+
+Se a VM já publica o HelpDesk por um proxy reverso, você pode publicar o painel por ele, em um caminho ou nome próprio. Nesse caso, mantenha o monitor local com `HOST=127.0.0.1`. Não altere as regras existentes do HelpDesk.
+
+Para o tempo real funcionar através do proxy, a rota `/api/stream` não pode ter buffer:
+
+- **nginx:** use `proxy_buffering off;` e `proxy_read_timeout 1h;` (o monitor já envia `X-Accel-Buffering: no`).
+- **IIS/ARR:** defina `responseBufferLimit="0"`.
+
+### Validar a recuperação
+
+1. Reinicie o processo (`systemctl restart monitor-ping` ou `Stop-ScheduledTask` seguido de `Start-ScheduledTask`).
+2. Confira que o painel volta, que o cadastro e o histórico continuam, e que os alvos passam de **Sem dados** ao status atual.
+3. Reinicie a VM em uma janela de manutenção e confirme que o monitor sobe sozinho.
+
+## Limitações e próximos passos
+
+- Se a VM parar, o painel e as verificações também param. Para detectar a queda da própria VM, é preciso um monitor fora dela.
+- O ping mede a resposta do host, não da aplicação. Para o HelpDesk, o próximo incremento natural é checar a URL por HTTP(S).
+- Também pode vir em seguida o envio de e-mail nas mudanças de estado.
+
+## Estrutura
+
+```
+src/index.js       inicialização (config, banco, agendador, HTTP)
+src/monitor.js     regras de status e agendador de pings
+src/pinger.js      execução do ping do sistema operacional
+src/validation.js  validação de endereço e redes autorizadas
+src/server.js      API e arquivos do painel
+src/db.js          esquema e acesso ao SQLite
+public/            painel web (HTML, CSS, JS sem dependências)
+deploy/            unidade systemd e script de tarefa agendada no Windows
+test/              testes automatizados (node --test)
+```

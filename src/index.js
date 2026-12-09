@@ -1,0 +1,45 @@
+'use strict';
+const { loadConfig } = require('./config');
+const { openDb } = require('./db');
+const { ping } = require('./pinger');
+const { Monitor } = require('./monitor');
+const { createApp } = require('./server');
+const { buildAllowList } = require('./validation');
+
+const config = loadConfig();
+const allowList = buildAllowList(config.allowedNetworks);
+const store = openDb(config.dbPath);
+const monitor = new Monitor({
+  store,
+  pinger: ping,
+  intervalMs: config.intervalMs,
+  timeoutMs: config.timeoutMs,
+  failThreshold: config.failThreshold,
+});
+
+const app = createApp({ store, monitor, config, allowList });
+monitor.start();
+
+const server = app.listen(config.port, config.host, () => {
+  console.log(`[monitor-ping] painel em http://${config.host}:${config.port}  (banco: ${config.dbPath})`);
+  console.log(`[monitor-ping] ping a cada ${config.intervalMs / 1000}s, timeout ${config.timeoutMs / 1000}s, redes autorizadas: ${config.allowedNetworks}`);
+  if (!config.adminToken) {
+    console.warn('[monitor-ping] ATENÇÃO: ADMIN_TOKEN não definido; qualquer pessoa com acesso ao painel pode cadastrar e alterar equipamentos.');
+  }
+});
+server.on('error', (err) => {
+  console.error(`[monitor-ping] não foi possível abrir a porta ${config.port}: ${err.message}`);
+  process.exit(1);
+});
+
+function shutdown(sig) {
+  console.log(`[monitor-ping] encerrando (${sig})`);
+  monitor.stop();
+  server.close(() => {
+    store.close();
+    process.exit(0);
+  });
+  setTimeout(() => process.exit(0), 3000).unref();
+}
+process.on('SIGINT', () => shutdown('SIGINT'));
+process.on('SIGTERM', () => shutdown('SIGTERM'));

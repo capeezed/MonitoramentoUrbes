@@ -1,0 +1,294 @@
+'use strict';
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const os = require('node:os');
+const fs = require('node:fs');
+const path = require('node:path');
+const { openDb } = require('../src/db');
+const { Monitor, applyResult, displayStatus } = require('../src/monitor');
+const { createApp } = require('../src/server');
+const { buildAllowList, normalizeAddress } = require('../src/validation');
+const { parseLatency, pingArgs } = require('../src/pinger');
+
+const OK = { ok: true, latencyMs: 2, error: null };
+const FAIL = { ok: false, latencyMs: null, error: 'Tempo limite excedido' };
+
+/** Ambiente com pinger controlado: cada alvo devolve o próximo resultado da sua fila. */
+function setup(dbPath = ':memory:') {
+  const store = openDb(dbPath);
+  const queue = new Map(); // address -> [results]
+  const calls = [];
+  const pinger = async (address) => {
+    calls.push(address);
+    const q = queue.get(address) || [];
+    return q.length ? q.shift() : OK;
+  };
+  const config = {
+    staleMs: 120_000, refreshMs: 30_000, intervalMs: 50, timeoutMs: 10, failThreshold: 3, adminToken: '',
+  };
+  const monitor = new Monitor({
+    store, pinger, intervalMs: config.intervalMs, timeoutMs: config.timeoutMs, log: { info() {}, error() {} },
+  });
+  const app = createApp({ store, monitor, config, allowList: buildAllowList('10.0.0.0/8,127.0.0.0/8,::1/128') });
+  return { store, monitor, app, queue, calls, config };
+}
+
+async function listen(app) {
+  const server = await new Promise((r) => { const s = app.listen(0, '127.0.0.1', () => r(s)); });
+  const base = `http://127.0.0.1:${server.address().port}`;
+  const req = async (method, url, body, headers = {}) => {
+    const res = await fetch(base + url, {
+      method, headers: { 'Content-Type': 'application/json', ...headers }, body: body ? JSON.stringify(body) : undefined,
+    });
+    return { status: res.status, body: await res.json() };
+  };
+  return { server, req };
+}
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+async function waitFor(fn, timeout = 2000) {
+  const end = Date.now() + timeout;
+  while (Date.now() < end) {
+    const v = fn();
+    if (v) return v;
+    await sleep(10);
+  }
+  throw new Error('timeout esperando condição');
+}
+
+// ---------- Regras puras ----------
+
+test('falha isolada não altera "Respondendo"; fica visível no último teste', () => {
+  const t = { status: 'respondendo', confirmed_state: 'respondendo', consecutive_failures: 0 };
+  const { fields, events } = applyResult(t, FAIL, 'T1');
+  assert.equal(fields.status, undefined);
+  assert.equal(fields.last_check_ok, 0);
+  assert.equal(fields.last_check_error, 'Tempo limite excedido');
+  assert.equal(events.length, 0);
+});
+
+test('três falhas consecutivas geram um único evento; sucesso seguinte gera um retorno', () => {
+  let t = { status: 'respondendo', confirmed_state: 'respondendo', consecutive_failures: 0 };
+  const all = [];
+  for (let i = 1; i <= 6; i++) {
+    const { fields, events } = applyResult(t, FAIL, `F${i}`);
+    t = { ...t, ...fields };
+    all.push(...events);
+  }
+  assert.equal(t.status, 'sem_resposta');
+  assert.equal(t.down_since, 'F3');
+  assert.deepEqual(all.map((e) => e.type), ['sem_resposta']);
+
+  const r1 = applyResult(t, OK, 'S1');
+  t = { ...t, ...r1.fields };
+  const r2 = applyResult(t, OK, 'S2');
+  assert.deepEqual([...r1.events, ...r2.events].map((e) => e.type), ['retorno']);
+  assert.equal(t.status, 'respondendo');
+  assert.equal(t.down_since, null);
+});
+
+test('após reinício, alvo já confirmado fora não repete o evento de queda', () => {
+  let t = { status: 'sem_dados', confirmed_state: 'sem_resposta', consecutive_failures: 0, down_since: 'OLD' };
+  const evs = [];
+  for (let i = 0; i < 3; i++) {
+    const r = applyResult(t, FAIL, `F${i}`);
+    t = { ...t, ...r.fields };
+    evs.push(...r.events);
+  }
+  assert.equal(t.status, 'sem_resposta');
+  assert.equal(t.down_since, 'OLD');
+  assert.equal(evs.length, 0);
+});
+
+test('displayStatus: pausado, sem dados e dado antigo (> 2 min)', () => {
+  const now = Date.parse('2026-01-01T00:10:00Z');
+  assert.equal(displayStatus({ paused: 1, status: 'respondendo' }, now, 120000), 'pausado');
+  assert.equal(displayStatus({ paused: 0, status: 'sem_dados' }, now, 120000), 'sem_dados');
+  assert.equal(displayStatus({ paused: 0, status: 'respondendo', last_check_at: '2026-01-01T00:09:00Z' }, now, 120000), 'respondendo');
+  assert.equal(displayStatus({ paused: 0, status: 'respondendo', last_check_at: '2026-01-01T00:07:00Z' }, now, 120000), 'sem_dados');
+});
+
+test('validação de endereço', () => {
+  assert.equal(normalizeAddress(' 10.0.0.1 '), '10.0.0.1');
+  assert.equal(normalizeAddress('SRV-Arquivos.local'), 'srv-arquivos.local');
+  assert.equal(normalizeAddress('[::1]'), '::1');
+  for (const bad of ['', '10.0.0.1 10.0.0.2', '10.0.0.1,10.0.0.2', '999.1.1.1', 'http://srv', '10.0.0.0/24', 'srv:80', '-c', 'a_b']) {
+    assert.throws(() => normalizeAddress(bad), undefined, bad);
+  }
+});
+
+test('ping: argumentos por sistema e leitura de latência', () => {
+  assert.deepEqual(pingArgs('10.0.0.1', 3000, 'win32'), ['ping', ['-n', '1', '-w', '3000', '10.0.0.1']]);
+  assert.deepEqual(pingArgs('10.0.0.1', 3000, 'linux'), ['ping', ['-c', '1', '-W', '3', '10.0.0.1']]);
+  assert.equal(parseLatency('Resposta de 10.0.0.1: bytes=32 tempo=12ms TTL=64'), 12);
+  assert.equal(parseLatency('Reply from 10.0.0.1: bytes=32 time<1ms TTL=128'), 0.5);
+  assert.equal(parseLatency('64 bytes from 10.0.0.1: icmp_seq=1 ttl=64 time=0.412 ms'), 0.412);
+});
+
+// ---------- Fluxo completo pela API ----------
+
+test('cadastro pela API: aparece como Sem dados, recebe o 1º teste, rejeita inválido/repetido/fora da rede', async () => {
+  const env = setup();
+  const { server, req } = await listen(env.app);
+  env.monitor.start();
+  try {
+    const r = await req('POST', '/api/targets', { name: 'Gateway', address: '10.0.0.1', type: 'Equipamento de rede' });
+    assert.equal(r.status, 201);
+    assert.equal(r.body.status, 'sem_dados');
+
+    await waitFor(() => env.store.getTarget(r.body.id).last_check_at);
+    const list = (await req('GET', '/api/targets')).body.targets;
+    assert.equal(list[0].status, 'respondendo');
+    assert.equal(list[0].lastLatencyMs, 2);
+    assert.ok(list[0].lastCheckAt);
+
+    const dup = await req('POST', '/api/targets', { name: 'Outro', address: '10.0.0.1' });
+    assert.equal(dup.status, 409);
+    assert.match(dup.body.error, /já está cadastrado/);
+
+    const bad = await req('POST', '/api/targets', { name: 'X', address: '10.0.0.1, 10.0.0.2' });
+    assert.equal(bad.status, 400);
+    assert.equal(bad.body.field, 'address');
+
+    const noName = await req('POST', '/api/targets', { name: '', address: '10.0.0.9' });
+    assert.equal(noName.status, 400);
+    assert.equal(noName.body.field, 'name');
+
+    const outside = await req('POST', '/api/targets', { name: 'Fora', address: '8.8.8.8' });
+    assert.equal(outside.status, 403);
+
+    const badType = await req('POST', '/api/targets', { name: 'T', address: '10.0.0.7', type: 'Impressora' });
+    assert.equal(badType.status, 400);
+  } finally {
+    env.monitor.stop();
+    server.close();
+  }
+});
+
+test('pausar interrompe os testes e preserva histórico; reativar retoma', async () => {
+  const env = setup();
+  const { server, req } = await listen(env.app);
+  env.monitor.start();
+  try {
+    const { body: t } = await req('POST', '/api/targets', { name: 'Srv', address: '10.0.0.2' });
+    await waitFor(() => env.calls.length >= 2);
+    const p = await req('POST', `/api/targets/${t.id}/pause`);
+    assert.equal(p.body.status, 'pausado');
+    const before = env.calls.length;
+    await sleep(200);
+    assert.ok(env.calls.length <= before + 1, 'não deveria continuar pingando'); // no máximo um ping já em andamento
+    const evs = (await req('GET', `/api/events?targetId=${t.id}`)).body.events.map((e) => e.type);
+    assert.deepEqual(evs, ['pausa', 'cadastro']);
+
+    const r = await req('POST', `/api/targets/${t.id}/resume`);
+    assert.equal(r.body.status, 'sem_dados');
+    const after = env.calls.length;
+    await waitFor(() => env.calls.length > after);
+    await waitFor(() => env.store.getTarget(t.id).status === 'respondendo');
+  } finally {
+    env.monitor.stop();
+    server.close();
+  }
+});
+
+test('queda e retorno pelo agendador: um evento de cada; editar endereço volta a Sem dados', async () => {
+  const env = setup();
+  const { server, req } = await listen(env.app);
+  env.monitor.start();
+  try {
+    env.queue.set('10.0.0.3', [OK, FAIL, FAIL, FAIL, FAIL, FAIL, OK]);
+    const { body: t } = await req('POST', '/api/targets', { name: 'Arquivos', address: '10.0.0.3', type: 'Servidor' });
+    await waitFor(() => env.store.getTarget(t.id).status === 'sem_resposta');
+    const mid = (await req('GET', '/api/targets')).body.targets[0];
+    assert.equal(mid.status, 'sem_resposta');
+    assert.ok(mid.downSince);
+    await waitFor(() => env.store.getTarget(t.id).status === 'respondendo' && env.queue.get('10.0.0.3').length === 0);
+    await sleep(120);
+    const types = env.store.listEvents({ targetId: t.id }).map((e) => e.type).reverse();
+    assert.deepEqual(types, ['cadastro', 'sem_resposta', 'retorno']);
+
+    const e = await req('PUT', `/api/targets/${t.id}`, { name: 'Arquivos', address: '10.0.0.4', type: 'Servidor' });
+    assert.equal(e.status, 200);
+    assert.equal(e.body.status, 'sem_dados');
+    assert.equal(e.body.lastCheckAt, null);
+    await waitFor(() => env.calls.includes('10.0.0.4'));
+  } finally {
+    env.monitor.stop();
+    server.close();
+  }
+});
+
+test('reinício: cadastro e histórico persistem; status aguarda teste novo', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'monitor-ping-'));
+  const dbPath = path.join(dir, 'm.db');
+  let env = setup(dbPath);
+  env.monitor.start();
+  const { server, req } = await listen(env.app);
+  const { body: t } = await req('POST', '/api/targets', { name: 'GW', address: '10.0.0.5' });
+  await waitFor(() => env.store.getTarget(t.id).status === 'respondendo');
+  env.monitor.stop();
+  server.close();
+  env.store.close();
+
+  env = setup(dbPath);
+  // pinger lento: o status precisa aparecer como Sem dados até o teste novo terminar
+  let release;
+  env.monitor.pinger = () => new Promise((r) => { release = () => r(OK); });
+  env.monitor.start();
+  try {
+    const row = env.store.getTarget(t.id);
+    assert.equal(row.name, 'GW');
+    assert.equal(displayStatus(row, Date.now(), 120000), 'sem_dados');
+    assert.ok(env.store.listEvents({ targetId: t.id }).length >= 1);
+    await waitFor(() => release);
+    release();
+    await waitFor(() => env.store.getTarget(t.id).status === 'respondendo');
+  } finally {
+    env.monitor.stop();
+    env.store.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('tempo real: /api/stream avisa cadastro e resultado de ping', async () => {
+  const env = setup();
+  const { server, req } = await listen(env.app);
+  env.monitor.start();
+  const ac = new AbortController();
+  try {
+    const res = await fetch(`http://127.0.0.1:${server.address().port}/api/stream`, { signal: ac.signal });
+    assert.match(res.headers.get('content-type'), /text\/event-stream/);
+    const reader = res.body.getReader();
+    const dec = new TextDecoder();
+    let text = '';
+    await req('POST', '/api/targets', { name: 'Live', address: '10.0.0.8' });
+    while (!(/"reason":"cadastro"/.test(text) && /"reason":"check"/.test(text))) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      text += dec.decode(value);
+    }
+    assert.match(text, /event: change/);
+    assert.match(text, /"reason":"check"/);
+  } finally {
+    ac.abort();
+    env.monitor.stop();
+    server.closeAllConnections();
+    server.close();
+  }
+});
+
+test('ADMIN_TOKEN restringe alterações, mas não a leitura', async () => {
+  const env = setup();
+  env.config.adminToken = 'segredo';
+  const { server, req } = await listen(env.app);
+  try {
+    assert.equal((await req('GET', '/api/targets')).status, 200);
+    const denied = await req('POST', '/api/targets', { name: 'A', address: '10.0.0.6' });
+    assert.equal(denied.status, 401);
+    const ok = await req('POST', '/api/targets', { name: 'A', address: '10.0.0.6' }, { 'X-Admin-Token': 'segredo' });
+    assert.equal(ok.status, 201);
+  } finally {
+    env.monitor.stop();
+    server.close();
+  }
+});

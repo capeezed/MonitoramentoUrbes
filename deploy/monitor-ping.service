@@ -1,0 +1,25 @@
+# Unidade systemd para a VM Linux do HelpDesk.
+# Copie para /etc/systemd/system/monitor-ping.service e ajuste os caminhos, a porta e o usuário.
+[Unit]
+Description=Monitor de Ping da Urbes
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=monitorping
+WorkingDirectory=/opt/monitor-ping
+ExecStart=/usr/bin/node /opt/monitor-ping/src/index.js
+Environment=NODE_ENV=production
+Environment=PORT=3001
+Environment=HOST=0.0.0.0
+Environment=DB_PATH=/opt/monitor-ping/data/monitor.db
+# Redes que a TI autoriza monitorar (CIDR, separados por vírgula)
+Environment=ALLOWED_NETWORKS=172.16.0.0/12
+# Opcional: arquivo com ADMIN_TOKEN=... (permissão 600), para não deixar a chave neste arquivo
+EnvironmentFile=-/etc/monitor-ping.env
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,41 @@
+# Registra o Monitor de Ping como tarefa agendada que inicia junto com o Windows (conta SYSTEM).
+# Execute em um PowerShell como Administrador, a partir da pasta do projeto na VM:
+#   powershell -ExecutionPolicy Bypass -File .\deploy\instalar-tarefa-windows.ps1 -Port 3001 -AllowedNetworks "172.16.0.0/12"
+param(
+  [int]$Port = 3001,
+  [string]$AllowedNetworks = "172.16.0.0/12",
+  [string]$AdminToken = "",
+  [string]$TaskName = "MonitorPing"
+)
+$ErrorActionPreference = "Stop"
+
+$appDir = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
+$node = (Get-Command node).Source
+$dataDir = Join-Path $appDir "data"
+New-Item -ItemType Directory -Force $dataDir | Out-Null
+
+# Script de inicialização com as variáveis de ambiente; a saída vai para data\monitor.log
+$startCmd = Join-Path $appDir "deploy\iniciar.cmd"
+$lines = @(
+  "@echo off",
+  "cd /d `"$appDir`"",
+  "set PORT=$Port",
+  "set HOST=0.0.0.0",
+  "set DB_PATH=$dataDir\monitor.db",
+  "set ALLOWED_NETWORKS=$AllowedNetworks"
+)
+if ($AdminToken) { $lines += "set ADMIN_TOKEN=$AdminToken" }
+$lines += "`"$node`" src\index.js >> `"$dataDir\monitor.log`" 2>&1"
+Set-Content -Path $startCmd -Value $lines -Encoding ASCII
+
+$action = New-ScheduledTaskAction -Execute "cmd.exe" -Argument "/c `"$startCmd`"" -WorkingDirectory $appDir
+$trigger = New-ScheduledTaskTrigger -AtStartup
+$settings = New-ScheduledTaskSettingsSet -RestartCount 999 -RestartInterval (New-TimeSpan -Minutes 1) `
+  -ExecutionTimeLimit ([TimeSpan]::Zero) -StartWhenAvailable
+$principal = New-ScheduledTaskPrincipal -UserId "SYSTEM" -LogonType ServiceAccount -RunLevel Highest
+
+Register-ScheduledTask -TaskName $TaskName -Action $action -Trigger $trigger -Settings $settings `
+  -Principal $principal -Force | Out-Null
+Write-Host "Tarefa '$TaskName' registrada. Para iniciar agora: Start-ScheduledTask -TaskName $TaskName"
+Write-Host "Libere a porta no firewall apenas para a rede da TI, por exemplo:"
+Write-Host "  New-NetFirewallRule -DisplayName 'Monitor de Ping' -Direction Inbound -Protocol TCP -LocalPort $Port -RemoteAddress 172.16.0.0/12 -Action Allow"
