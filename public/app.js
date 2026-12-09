@@ -158,7 +158,7 @@
   const blockEls = new Map();
   function renderBlocks() {
     const grid = $('blocks');
-    const list = sortedTargets();
+    const list = sortedTargets().filter((t) => !statusFilter || t.status === statusFilter);
     const alive = new Set(list.map((t) => t.id));
     for (const [id, node] of blockEls) {
       if (!alive.has(id)) { node.remove(); blockEls.delete(id); }
@@ -204,16 +204,46 @@
     }
   }
 
+  // Contadores do topo = filtros. Clique filtra os blocos por status; clique de novo mostra todos.
+  const FILTER_LABEL = { respondendo: 'Respondendo', sem_resposta: 'Sem resposta', sem_dados: 'Sem dados', pausado: 'Pausados' };
+  let statusFilter = FILTER_LABEL[store('statusFilter')] ? store('statusFilter') : '';
+
+  function setStatusFilter(value) {
+    statusFilter = statusFilter === value ? '' : value;
+    store('statusFilter', statusFilter);
+    renderSummary();
+    renderBlocks();
+  }
+
+  // Botões criados uma vez e atualizados no lugar (um clique não se perde com o tempo real).
+  const pillEls = new Map();
   function renderSummary() {
     const count = (s) => targets.filter((t) => t.status === s).length;
-    const items = [
-      ['respondendo', 'Respondendo', count('respondendo')],
-      ['sem_resposta', 'Sem resposta', count('sem_resposta')],
-      ['sem_dados', 'Sem dados', count('sem_dados')],
-      ['pausado', 'Pausados', count('pausado')],
-    ];
-    $('summary').replaceChildren(...items.map(([cls, label, n]) =>
-      el('div', { class: `pill pill-${cls}` }, el('b', {}, n), el('span', {}, label))));
+    for (const [status, label] of Object.entries(FILTER_LABEL)) {
+      let pill = pillEls.get(status);
+      if (!pill) {
+        pill = el('button', { type: 'button', class: `pill pill-${status}`, onclick: () => setStatusFilter(status) },
+          el('b', {}), el('span', {}, label));
+        pillEls.set(status, pill);
+        $('summary').append(pill);
+      }
+      const active = statusFilter === status;
+      pill.querySelector('b').textContent = count(status);
+      pill.setAttribute('aria-pressed', String(active));
+      pill.title = active ? 'Mostrar todos' : `Mostrar só: ${label}`;
+    }
+
+    const note = $('filterNote');
+    if (statusFilter) {
+      const shown = count(statusFilter);
+      note.replaceChildren(
+        `Mostrando ${shown} de ${targets.length} serviços: ${FILTER_LABEL[statusFilter]}.`,
+        el('button', { type: 'button', class: 'linkish', onclick: () => setStatusFilter(statusFilter) }, 'Mostrar todos'),
+      );
+      note.hidden = false;
+    } else {
+      note.hidden = true;
+    }
   }
 
   function renderFilter() {

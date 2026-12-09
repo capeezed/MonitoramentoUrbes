@@ -94,7 +94,7 @@ ping -n 1 8.8.8.8
 
 ### Painel em blocos
 
-Cada serviço aparece como um bloco, lado a lado. Os que estão com problema aparecem primeiro: **Sem resposta**, depois **Sem dados**, **Respondendo** e **Pausado**. Cada bloco mostra:
+Cada serviço aparece como um bloco, até 6 por fileira em telas largas (4, 3, 2 ou 1 em telas menores). Clique num contador do topo (Respondendo, Sem resposta, Sem dados, Pausados) para mostrar só os serviços com aquele status; clique de novo ou em "Mostrar todos" para ver tudo. Os que estão com problema aparecem primeiro: **Sem resposta**, depois **Sem dados**, **Respondendo** e **Pausado**. Cada bloco mostra:
 
 - status e tipo de verificação;
 - nome e endereço;

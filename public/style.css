@@ -72,7 +72,7 @@ h2 { font-size: 1.05rem; }
 @keyframes pulse { 50% { opacity: .35; } }
 @media (prefers-reduced-motion: reduce) { .live.on::before { animation: none; } }
 
-main { max-width: 1200px; margin: 0 auto; padding: 20px 24px 48px; display: grid; gap: 16px; }
+main { max-width: 1680px; margin: 0 auto; padding: 20px 24px 48px; display: grid; gap: 16px; }
 
 .btn {
   font: inherit; font-size: .9rem; border-radius: 6px; padding: 7px 14px; cursor: pointer;
@@ -191,7 +191,10 @@ main > .banner { margin: 0; }
 }
 
 /* ---------- Blocos de serviços ---------- */
-.blocks { display: grid; grid-template-columns: repeat(auto-fill, minmax(250px, 1fr)); gap: 12px; }
+/* 6 por fileira em telas largas; menos colunas conforme a tela estreita */
+.blocks { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 10px; }
+@media (max-width: 1199px) { .blocks { grid-template-columns: repeat(4, minmax(0, 1fr)); } }
+@media (max-width: 899px) { .blocks { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
 .blocks:empty { display: none; }
 .block {
   all: unset; box-sizing: border-box; cursor: pointer; display: flex; flex-direction: column; gap: 4px; min-width: 0;
@@ -214,6 +217,15 @@ main > .banner { margin: 0; }
 .spark svg { display: block; width: 100%; height: 44px; }
 .block-note { font-size: .8rem; color: var(--muted); min-height: 1.2em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .block-note.warn { color: var(--warn); font-weight: 600; }
+/* Contadores do topo também são filtros */
+button.pill { font: inherit; color: inherit; cursor: pointer; transition: border-color .15s, background .15s; }
+button.pill:hover { border-color: var(--muted); }
+button.pill:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
+button.pill[aria-pressed="true"] { border-color: var(--primary); background: color-mix(in srgb, var(--primary) 12%, var(--surface)); box-shadow: inset 0 0 0 1px var(--primary); }
+button.pill[aria-pressed="true"] span { color: var(--text); font-weight: 600; }
+.filter-note { display: flex; align-items: center; gap: 8px; font-size: .85rem; color: var(--muted); }
+.filter-note[hidden] { display: none; }
+.linkish { font: inherit; background: none; border: 0; padding: 0; color: var(--primary); cursor: pointer; text-decoration: underline; }
 .pill-sem_resposta b { color: var(--down); }
 .pill-respondendo b { color: var(--ok); }
 
