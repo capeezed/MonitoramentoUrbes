@@ -15,8 +15,8 @@ Environment=PORT=3001
 Environment=HOST=0.0.0.0
 Environment=DB_PATH=/opt/monitor-ping/data/monitor.db
 # Redes que a TI autoriza monitorar (CIDR, separados por vírgula)
-Environment=ALLOWED_NETWORKS=172.16.0.0/12
-# Opcional: arquivo com ADMIN_TOKEN=... (permissão 600), para não deixar a chave neste arquivo
+Environment=ALLOWED_NETWORKS=172.16.0.0/12,8.8.8.8/32,8.8.4.4/32
+# Arquivo com PANEL_PASSWORD=... (senha da tela de login; permissão 600), para não deixar a senha aqui
 EnvironmentFile=-/etc/monitor-ping.env
 Restart=always
 RestartSec=5

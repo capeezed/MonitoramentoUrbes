@@ -1,14 +1,20 @@
 'use strict';
 const path = require('node:path');
-const crypto = require('node:crypto');
 const express = require('express');
 const { ValidationError, validateFields, assertAllowed, TYPES } = require('./validation');
 const { displayStatus } = require('./monitor');
+const { createAuth } = require('./auth');
 
 function createApp({ store, monitor, config, allowList, lookup }) {
   const app = express();
   app.disable('x-powered-by');
   app.use(express.json({ limit: '10kb' }));
+
+  // Login: com senha configurada, todo o painel (página, API e tempo real) exige sessão.
+  const auth = createAuth({ password: config.adminToken });
+  app.use(auth.guard);
+  app.post('/api/login', auth.login);
+  app.post('/api/logout', auth.logout);
 
   const nowIso = () => monitor.now().toISOString();
 
@@ -44,20 +50,11 @@ function createApp({ store, monitor, config, allowList, lookup }) {
     }
   }
 
-  // Cadastro restrito aos responsáveis: com ADMIN_TOKEN definido, toda alteração exige o cabeçalho X-Admin-Token.
-  function requireAdmin(req, res, next) {
-    if (!config.adminToken) return next();
-    const given = Buffer.from(String(req.get('x-admin-token') || ''));
-    const expected = Buffer.from(config.adminToken);
-    if (given.length === expected.length && crypto.timingSafeEqual(given, expected)) return next();
-    res.status(401).json({ error: 'Chave de administração ausente ou incorreta.', adminRequired: true });
-  }
-
   const api = express.Router();
 
   api.get('/config', (req, res) => {
     res.json({
-      adminRequired: !!config.adminToken,
+      loginEnabled: auth.enabled,
       refreshMs: config.refreshMs,
       intervalMs: config.intervalMs,
       timeoutMs: config.timeoutMs,
@@ -74,10 +71,11 @@ function createApp({ store, monitor, config, allowList, lookup }) {
 
   api.get('/events', (req, res) => {
     const targetId = req.query.targetId ? Number(req.query.targetId) : undefined;
-    res.json({ events: store.listEvents({ targetId, limit: req.query.limit }) });
+    const includeChecks = req.query.pings === '1' || req.query.pings === 'true';
+    res.json({ events: store.listTimeline({ targetId, limit: req.query.limit, includeChecks }) });
   });
 
-  api.post('/targets', requireAdmin, async (req, res) => {
+  api.post('/targets', async (req, res) => {
     const data = validateFields(req.body);
     assertUnique(data.address);
     await assertAllowed(data.address, allowList, lookup);
@@ -92,7 +90,7 @@ function createApp({ store, monitor, config, allowList, lookup }) {
     res.status(201).json(serialize(store.getTarget(id)));
   });
 
-  api.put('/targets/:id', requireAdmin, async (req, res) => {
+  api.put('/targets/:id', async (req, res) => {
     const t = getOr404(req.params.id);
     const data = validateFields(req.body);
     const addressChanged = data.address !== t.address;
@@ -131,7 +129,7 @@ function createApp({ store, monitor, config, allowList, lookup }) {
     res.json(serialize(store.getTarget(t.id)));
   });
 
-  api.post('/targets/:id/pause', requireAdmin, (req, res) => {
+  api.post('/targets/:id/pause', (req, res) => {
     const t = getOr404(req.params.id);
     if (!t.paused) {
       const now = nowIso();
@@ -145,7 +143,7 @@ function createApp({ store, monitor, config, allowList, lookup }) {
     res.json(serialize(store.getTarget(t.id)));
   });
 
-  api.post('/targets/:id/resume', requireAdmin, (req, res) => {
+  api.post('/targets/:id/resume', (req, res) => {
     const t = getOr404(req.params.id);
     if (t.paused) {
       const now = nowIso();

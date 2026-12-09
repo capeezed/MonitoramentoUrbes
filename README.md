@@ -43,6 +43,7 @@ Ele é local à máquina onde o monitor roda: o banco de desenvolvimento **não*
 | `PING_TIMEOUT_MS` | `3000` | Tempo limite de cada ping |
 | `STALE_AFTER_MS` | `120000` | Sem resultado novo por esse tempo, o alvo ativo volta a **Sem dados** |
 | `FAIL_THRESHOLD` | `3` | Falhas seguidas para confirmar **Sem resposta** |
+| `CHECK_RETENTION_DAYS` | `30` | Por quantos dias guardar o resultado de cada ping. `0` guarda para sempre. Os eventos de mudança de status nunca são apagados |
 | `PANEL_REFRESH_MS` | `30000` | Atualização de reserva do painel. O normal é o tempo real |
 
 Exemplo no PowerShell:
@@ -73,6 +74,16 @@ Ações na linha de cada equipamento:
 - **Editar**: altera nome, endereço ou tipo. Ao trocar o endereço, a contagem reinicia e o status fica **Sem dados** até o novo destino ser testado.
 - **Pausar / Reativar**: o equipamento pausado aparece como **Pausado**, sai da rotina de ping e mantém o histórico. Ao reativar, recebe um teste novo.
 - **Histórico**: filtra o histórico de mudanças desse equipamento.
+
+### Histórico de pings
+
+O monitor grava o resultado de cada ping no SQLite (horário, OK ou falha, latência ou motivo da falha). Esses registros aparecem na mesma linha do tempo do histórico, misturados aos eventos.
+
+- A opção **Incluir pings** liga e desliga a exibição dos pings. Desligada, o histórico mostra só as mudanças de status e as ações dos responsáveis.
+- Combine com o filtro **Equipamento** para ver os pings de um equipamento só.
+- O painel mostra os 300 registros mais recentes.
+- Por padrão, o monitor guarda 30 dias de pings (`CHECK_RETENTION_DAYS`) e apaga os mais antigos automaticamente.
+- Volume esperado: com 10 equipamentos, são cerca de 14 mil registros por dia, ou uns 430 mil em 30 dias. Isso dá algumas dezenas de MB no banco.
 
 ## Regras de status
 

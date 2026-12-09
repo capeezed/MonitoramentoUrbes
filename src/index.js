@@ -15,6 +15,7 @@ const monitor = new Monitor({
   intervalMs: config.intervalMs,
   timeoutMs: config.timeoutMs,
   failThreshold: config.failThreshold,
+  checkRetentionDays: config.checkRetentionDays,
 });
 
 const app = createApp({ store, monitor, config, allowList });

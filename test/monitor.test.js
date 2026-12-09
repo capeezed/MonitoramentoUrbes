@@ -277,6 +277,34 @@ test('tempo real: /api/stream avisa cadastro e resultado de ping', async () => {
   }
 });
 
+test('histórico de pings: cada ping é gravado e aparece junto dos eventos; limpeza respeita a retenção', async () => {
+  const env = setup();
+  const { server, req } = await listen(env.app);
+  env.monitor.start();
+  try {
+    env.queue.set('10.0.0.9', [OK, FAIL, OK]);
+    const { body: t } = await req('POST', '/api/targets', { name: 'Hist', address: '10.0.0.9' });
+    await waitFor(() => env.queue.get('10.0.0.9').length === 0 && env.store.getTarget(t.id).last_check_ok === 1
+      && env.store.getTarget(t.id).consecutive_failures === 0 && env.calls.length >= 3);
+    const only = (await req('GET', `/api/events?targetId=${t.id}`)).body.events.map((e) => e.type);
+    assert.deepEqual(only, ['cadastro']);
+    const all = (await req('GET', `/api/events?targetId=${t.id}&pings=1`)).body.events;
+    const types = all.map((e) => e.type).reverse();
+    assert.deepEqual(types.slice(0, 4), ['cadastro', 'ping_ok', 'ping_falha', 'ping_ok']);
+    const fail = all.find((e) => e.type === 'ping_falha');
+    assert.equal(fail.detail, 'Tempo limite excedido');
+    assert.equal(all.find((e) => e.type === 'ping_ok').latency_ms, 2);
+
+    env.monitor.stop();
+    const removed = env.store.pruneChecks(new Date(Date.now() + 1000).toISOString());
+    assert.ok(removed >= 3);
+    assert.deepEqual((await req('GET', `/api/events?targetId=${t.id}&pings=1`)).body.events.map((e) => e.type), ['cadastro']);
+  } finally {
+    env.monitor.stop();
+    server.close();
+  }
+});
+
 test('ADMIN_TOKEN restringe alterações, mas não a leitura', async () => {
   const env = setup();
   env.config.adminToken = 'segredo';

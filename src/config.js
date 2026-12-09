@@ -23,8 +23,10 @@ function loadConfig() {
     staleMs: int('STALE_AFTER_MS', 120_000),
     failThreshold: int('FAIL_THRESHOLD', 3),
     refreshMs: int('PANEL_REFRESH_MS', 30_000),
+    checkRetentionDays: int('CHECK_RETENTION_DAYS', 30),
     allowedNetworks: process.env.ALLOWED_NETWORKS || DEFAULT_NETWORKS,
-    adminToken: process.env.ADMIN_TOKEN || '',
+    // Senha do monitor (tela de login). PANEL_PASSWORD tem prioridade; ADMIN_TOKEN continua aceito.
+    adminToken: process.env.PANEL_PASSWORD || process.env.ADMIN_TOKEN || '',
   };
 }
 

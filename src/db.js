@@ -33,6 +33,18 @@ CREATE TABLE IF NOT EXISTS events (
 );
 CREATE INDEX IF NOT EXISTS idx_events_target_at ON events(target_id, at DESC);
 CREATE INDEX IF NOT EXISTS idx_events_at ON events(at DESC);
+-- Resultado de cada ping (histórico detalhado; apagado após CHECK_RETENTION_DAYS)
+CREATE TABLE IF NOT EXISTS checks (
+  id         INTEGER PRIMARY KEY AUTOINCREMENT,
+  target_id  INTEGER NOT NULL REFERENCES targets(id),
+  at         TEXT NOT NULL,
+  ok         INTEGER NOT NULL,
+  latency_ms REAL,
+  error      TEXT,
+  address    TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_checks_target_at ON checks(target_id, at DESC);
+CREATE INDEX IF NOT EXISTS idx_checks_at ON checks(at DESC);
 `;
 
 function openDb(dbPath) {
@@ -99,6 +111,38 @@ class Store {
       .prepare(`SELECT e.*, t.name AS target_name FROM events e JOIN targets t ON t.id = e.target_id
                 ORDER BY e.at DESC, e.id DESC LIMIT ?`)
       .all(lim);
+  }
+  addCheck(targetId, at, ok, latencyMs, error, address) {
+    this.db
+      .prepare('INSERT INTO checks (target_id, at, ok, latency_ms, error, address) VALUES (?, ?, ?, ?, ?, ?)')
+      .run(targetId, at, ok ? 1 : 0, latencyMs ?? null, error ?? null, address ?? null);
+  }
+  /**
+   * Linha do tempo única: eventos (mudanças de status, cadastro, edição...) e, se pedido, cada ping.
+   * Pings aparecem com type = 'ping_ok' ou 'ping_falha'.
+   */
+  listTimeline({ targetId, limit = 200, includeChecks = false } = {}) {
+    if (!includeChecks) return this.listEvents({ targetId, limit });
+    const lim = Math.min(Math.max(Number(limit) || 200, 1), 1000);
+    const where = targetId ? 'WHERE target_id = ?' : '';
+    const args = targetId ? [targetId, lim, targetId, lim, lim] : [lim, lim, lim];
+    // Cada lado limitado antes da união para usar os índices.
+    return this.db
+      .prepare(`
+        SELECT x.*, t.name AS target_name FROM (
+          SELECT * FROM (SELECT 'e' AS kind, id, target_id, type, at, address, detail, NULL AS latency_ms
+                         FROM events ${where} ORDER BY at DESC, id DESC LIMIT ?)
+          UNION ALL
+          SELECT * FROM (SELECT 'c' AS kind, id, target_id,
+                                CASE ok WHEN 1 THEN 'ping_ok' ELSE 'ping_falha' END AS type,
+                                at, address, error AS detail, latency_ms
+                         FROM checks ${where} ORDER BY at DESC, id DESC LIMIT ?)
+        ) x JOIN targets t ON t.id = x.target_id
+        ORDER BY x.at DESC, x.kind DESC, x.id DESC LIMIT ?`)
+      .all(...args);
+  }
+  pruneChecks(beforeIso) {
+    return Number(this.db.prepare('DELETE FROM checks WHERE at < ?').run(beforeIso).changes);
   }
   /** Executa fn dentro de uma transação. */
   tx(fn) {

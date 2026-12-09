@@ -14,9 +14,11 @@
     edicao: 'Edição',
     pausa: 'Pausado',
     reativacao: 'Reativado',
+    ping_ok: 'Ping OK',
+    ping_falha: 'Ping falhou',
   };
 
-  let config = { refreshMs: 30000, adminRequired: false, failThreshold: 3 };
+  let config = { refreshMs: 30000, loginEnabled: false, failThreshold: 3 };
   let targets = [];
   let editingId = null;
   let refreshTimer = null;
@@ -52,24 +54,15 @@
   }
 
   // ---------- API ----------
-  function token() {
-    try { return sessionStorage.getItem('adminToken') || ''; } catch { return ''; }
-  }
-  function setToken(v) {
-    try { v ? sessionStorage.setItem('adminToken', v) : sessionStorage.removeItem('adminToken'); } catch { /* ignore */ }
-  }
-
-  async function api(method, url, body, retry = true) {
+  async function api(method, url, body) {
     const headers = { Accept: 'application/json' };
     if (body) headers['Content-Type'] = 'application/json';
-    if (method !== 'GET' && token()) headers['X-Admin-Token'] = token();
-    const res = await fetch(url, { method, headers, body: body ? JSON.stringify(body) : undefined });
+    const res = await fetch(url, { method, headers, body: body ? JSON.stringify(body) : undefined, credentials: 'same-origin' });
     let data = null;
     try { data = await res.json(); } catch { /* sem corpo */ }
-    if (res.status === 401 && data && data.adminRequired && retry) {
-      const ok = await askToken(token() ? 'Chave incorreta. Tente novamente.' : '');
-      if (ok) return api(method, url, body, true);
-      const err = new Error('Operação cancelada: é necessária a chave de administração.');
+    if (res.status === 401 && data && data.loginRequired) {
+      location.href = '/login.html'; // sessão expirou: volta para a tela de login
+      const err = new Error('Sessão expirada.');
       err.cancelled = true;
       throw err;
     }
@@ -81,35 +74,8 @@
     return data;
   }
 
-  function askToken(message) {
-    return new Promise((resolve) => {
-      const dlg = $('tokenDialog');
-      const form = $('tokenForm');
-      const err = $('tokenError');
-      err.hidden = !message;
-      err.textContent = message || '';
-      form.reset();
-      const done = (val) => {
-        form.removeEventListener('submit', onSubmit);
-        $('tokenCancel').removeEventListener('click', onCancel);
-        dlg.removeEventListener('cancel', onCancel);
-        dlg.close();
-        resolve(val);
-      };
-      const onSubmit = (e) => {
-        e.preventDefault();
-        const v = form.token.value.trim();
-        if (!v) return;
-        setToken(v);
-        done(true);
-      };
-      const onCancel = (e) => { e && e.preventDefault(); done(false); };
-      form.addEventListener('submit', onSubmit);
-      $('tokenCancel').addEventListener('click', onCancel);
-      dlg.addEventListener('cancel', onCancel);
-      dlg.showModal();
-      form.token.focus();
-    });
+  async function logout() {
+    try { await fetch('/api/logout', { method: 'POST' }); } finally { location.href = '/login.html'; }
   }
 
   // ---------- Painel ----------
@@ -118,7 +84,7 @@
     try {
       const [{ targets: list }, { events }] = await Promise.all([
         api('GET', '/api/targets'),
-        api('GET', `/api/events?limit=200${historyFilter() ? `&targetId=${historyFilter()}` : ''}`),
+        api('GET', `/api/events?limit=300${historyFilter() ? `&targetId=${historyFilter()}` : ''}${$('includePings').checked ? '&pings=1' : ''}`),
       ]);
       targets = list;
       renderTargets();
@@ -217,16 +183,18 @@
 
   function renderEvents(events) {
     $('events').replaceChildren(
-      ...events.map((ev) =>
-        el('li', {},
+      ...events.map((ev) => {
+        const isPing = ev.type === 'ping_ok' || ev.type === 'ping_falha';
+        const detail = ev.type === 'ping_ok' ? ms(ev.latency_ms) : ev.detail;
+        return el('li', { class: isPing ? 'is-ping' : null },
           el('time', { datetime: ev.at }, fmtDateTime.format(new Date(ev.at))),
           el('div', {},
             el('span', { class: `ev-type ${ev.type}` }, EVENT_LABEL[ev.type] || ev.type),
             `${ev.target_name}${ev.address ? ` (${ev.address})` : ''}`,
-            ev.detail ? el('span', { class: 'detail' }, ev.detail) : null,
+            detail ? el('span', { class: isPing ? 'inline-detail' : 'detail' }, detail) : null,
           ),
-        ),
-      ),
+        );
+      }),
     );
     $('eventsEmpty').hidden = events.length > 0;
   }
@@ -304,7 +272,6 @@
       followUp();
     } catch (err) {
       if (!err.cancelled) fieldError(err.field, err.message);
-      else fieldError(null, err.message);
     } finally {
       btn.disabled = false;
     }
@@ -313,7 +280,13 @@
   $('cancelBtn').addEventListener('click', () => dialog.close());
   $('addBtn').addEventListener('click', () => openForm(null));
   $('refreshBtn').addEventListener('click', () => refresh());
+  $('logoutBtn').addEventListener('click', logout);
   $('historyFilter').addEventListener('change', () => refresh());
+  try { $('includePings').checked = localStorage.getItem('includePings') !== '0'; } catch { /* ignore */ }
+  $('includePings').addEventListener('change', (e) => {
+    try { localStorage.setItem('includePings', e.target.checked ? '1' : '0'); } catch { /* ignore */ }
+    refresh();
+  });
 
   // ---------- Tempo real (SSE) ----------
   // O servidor avisa a cada resultado de ping ou alteração; o painel recarrega na hora.
@@ -352,6 +325,7 @@
       config = { ...config, ...(await api('GET', '/api/config')) };
       $('subtitle').textContent =
         `Ping a cada ${Math.round(config.intervalMs / 1000)} s · timeout ${Math.round(config.timeoutMs / 1000)} s · painel atualiza a cada ${Math.round(config.refreshMs / 1000)} s`;
+      $('logoutBtn').hidden = !config.loginEnabled;
     } catch { /* usa padrões */ }
     refresh();
     connectLive();

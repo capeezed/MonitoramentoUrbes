@@ -67,8 +67,12 @@ function displayStatus(target, nowMs, staleMs) {
  * descartando resultados de pings que ainda estavam em andamento.
  */
 class Monitor extends EventEmitter {
-  constructor({ store, pinger, intervalMs, timeoutMs, failThreshold = 3, now = () => new Date(), log = console }) {
+  constructor({
+    store, pinger, intervalMs, timeoutMs, failThreshold = 3, checkRetentionDays = 30, now = () => new Date(), log = console,
+  }) {
     super();
+    this.checkRetentionDays = checkRetentionDays;
+    this.pruneTimer = null;
     this.setMaxListeners(0);
     this.store = store;
     this.pinger = pinger;
@@ -89,10 +93,26 @@ class Monitor extends EventEmitter {
     for (const t of this.store.listTargets()) {
       if (!t.paused) this.restart(t.id);
     }
+    this.prune();
+    this.pruneTimer = setInterval(() => this.prune(), 6 * 3600_000);
+    this.pruneTimer.unref?.();
+  }
+
+  /** Apaga pings mais antigos que checkRetentionDays (0 = guardar para sempre). Eventos nunca são apagados. */
+  prune() {
+    if (!this.checkRetentionDays) return;
+    try {
+      const cutoff = new Date(this.now().getTime() - this.checkRetentionDays * 86400_000).toISOString();
+      const n = this.store.pruneChecks(cutoff);
+      if (n) this.log.info?.(`[monitor] ${n} registros de ping com mais de ${this.checkRetentionDays} dias removidos`);
+    } catch (e) {
+      this.log.error(`[monitor] erro ao limpar pings antigos:`, e);
+    }
   }
 
   stop() {
     this.running = false;
+    clearInterval(this.pruneTimer);
     for (const timer of this.timers.values()) clearTimeout(timer);
     this.timers.clear();
   }
@@ -150,6 +170,7 @@ class Monitor extends EventEmitter {
     const { fields, events } = applyResult(target, result, nowIso, this.failThreshold);
     this.store.tx(() => {
       this.store.updateTarget(target.id, fields, nowIso);
+      this.store.addCheck(target.id, nowIso, result.ok, result.latencyMs, fields.last_check_error, target.address);
       for (const ev of events) this.store.addEvent(target.id, ev.type, nowIso, target.address, ev.detail);
     });
     for (const ev of events) this.log.info?.(`[monitor] ${target.name} (${target.address}): ${ev.type} - ${ev.detail}`);

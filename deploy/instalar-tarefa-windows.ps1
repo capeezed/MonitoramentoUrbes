@@ -1,10 +1,11 @@
 # Registra o Monitor de Ping como tarefa agendada que inicia junto com o Windows (conta SYSTEM).
 # Execute em um PowerShell como Administrador, a partir da pasta do projeto na VM:
-#   powershell -ExecutionPolicy Bypass -File .\deploy\instalar-tarefa-windows.ps1 -Port 3001 -AllowedNetworks "172.16.0.0/12"
+#   powershell -ExecutionPolicy Bypass -File .\deploy\instalar-tarefa-windows.ps1 -Port 3001 -AllowedNetworks "172.16.0.0/12,8.8.8.8/32" -AdminToken "SENHA"
+# -AdminToken (ou -Senha) é a senha da tela de login do painel.
 param(
   [int]$Port = 3001,
-  [string]$AllowedNetworks = "172.16.0.0/12",
-  [string]$AdminToken = "",
+  [string]$AllowedNetworks = "172.16.0.0/12,8.8.8.8/32,8.8.4.4/32",
+  [Alias("Senha")][string]$AdminToken = "",
   [string]$TaskName = "MonitorPing"
 )
 $ErrorActionPreference = "Stop"
@@ -24,7 +25,12 @@ $lines = @(
   "set DB_PATH=$dataDir\monitor.db",
   "set ALLOWED_NETWORKS=$AllowedNetworks"
 )
-if ($AdminToken) { $lines += "set ADMIN_TOKEN=$AdminToken" }
+if ($AdminToken) {
+  # set "VAR=valor" protege & | < > ; o % precisa ser dobrado dentro de um .cmd
+  $lines += "set `"PANEL_PASSWORD=$($AdminToken.Replace('%', '%%'))`""
+} else {
+  Write-Warning "Sem -AdminToken: o painel fica aberto, sem tela de login."
+}
 $lines += "`"$node`" src\index.js >> `"$dataDir\monitor.log`" 2>&1"
 Set-Content -Path $startCmd -Value $lines -Encoding ASCII
 
