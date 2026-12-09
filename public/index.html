@@ -26,24 +26,8 @@
 
     <div class="banner error" id="loadError" hidden></div>
 
-    <section class="card">
-      <div class="table-wrap">
-        <table class="targets">
-          <thead>
-            <tr>
-              <th>Equipamento</th>
-              <th>Endereço</th>
-              <th>Status</th>
-              <th class="num">Latência</th>
-              <th>Última verificação</th>
-              <th class="actions-col"><span class="sr">Ações</span></th>
-            </tr>
-          </thead>
-          <tbody id="rows"></tbody>
-        </table>
-      </div>
-      <p class="empty" id="empty" hidden>Nenhum equipamento cadastrado. Use <strong>Adicionar equipamento</strong> para começar pelo gateway e dois ou três servidores.</p>
-    </section>
+    <section class="blocks" id="blocks" aria-label="Serviços monitorados"></section>
+    <p class="empty card" id="empty" hidden>Nenhum equipamento cadastrado. Use <strong>Adicionar equipamento</strong> para começar.</p>
 
     <section class="card history">
       <div class="history-head">
@@ -112,6 +96,45 @@
     </form>
   </dialog>
 
+  <dialog id="detailDialog" class="detail" aria-labelledby="dTitle">
+    <div class="detail-head">
+      <div class="detail-title">
+        <span class="badge" id="dBadge"></span>
+        <h2 id="dTitle"></h2>
+        <span class="type" id="dType"></span>
+      </div>
+      <div class="detail-actions">
+        <button type="button" class="btn small" id="dEdit">Editar</button>
+        <button type="button" class="btn small" id="dPause">Pausar</button>
+        <button type="button" class="btn small ghost icon" id="dClose" aria-label="Fechar">✕</button>
+      </div>
+    </div>
+    <div class="detail-body">
+      <dl class="facts" id="dFacts"></dl>
+      <div class="detail-chart">
+        <div class="chart-head">
+          <h3>Latência</h3>
+          <div class="range" role="group" aria-label="Período do gráfico" id="dRange">
+            <button type="button" data-min="15">15 min</button>
+            <button type="button" data-min="60">1 h</button>
+            <button type="button" data-min="360">6 h</button>
+            <button type="button" data-min="1440">24 h</button>
+          </div>
+        </div>
+        <div class="lat-plot" id="dChart" tabindex="0" aria-label="Gráfico de latência; use as setas para ler cada ponto"></div>
+        <p class="chart-legend"><span class="key-line"></span>latência média <span class="key-fail"></span>falhas</p>
+      </div>
+      <div class="detail-history">
+        <div class="chart-head">
+          <h3>Histórico</h3>
+          <label class="check"><input type="checkbox" id="dPings" checked><span>Incluir testes</span></label>
+        </div>
+        <ol class="events" id="dEvents"></ol>
+      </div>
+    </div>
+  </dialog>
+
+  <script src="charts.js"></script>
   <script src="app.js"></script>
 </body>
 </html>

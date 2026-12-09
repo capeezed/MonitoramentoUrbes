@@ -147,8 +147,17 @@ class Store {
                                 at, address, error AS detail, latency_ms
                          FROM checks ${where} ORDER BY at DESC, id DESC LIMIT ?)
         ) x JOIN targets t ON t.id = x.target_id
-        ORDER BY x.at DESC, x.kind DESC, x.id DESC LIMIT ?`)
+        ORDER BY x.at DESC,
+          -- no mesmo instante: mudança de status depois do teste; cadastro/edição/reativação antes
+          CASE WHEN x.type IN ('cadastro', 'edicao', 'reativacao') THEN 0 WHEN x.kind = 'c' THEN 1 ELSE 2 END DESC,
+          x.id DESC LIMIT ?`)
       .all(...args);
+  }
+  /** Resultados de verificação desde fromIso, em ordem de tempo (para os gráficos). */
+  listChecksSince(fromIso) {
+    return this.db
+      .prepare('SELECT target_id, at, ok, latency_ms FROM checks WHERE at >= ? ORDER BY at')
+      .all(fromIso);
   }
   pruneChecks(beforeIso) {
     return Number(this.db.prepare('DELETE FROM checks WHERE at < ?').run(beforeIso).changes);

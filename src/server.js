@@ -71,6 +71,48 @@ function createApp({ store, monitor, config, allowList, lookup }) {
     res.json({ serverTime: nowIso(), targets: store.listTargets().map(serialize) });
   });
 
+  // Latência para os gráficos: agrega os testes do período em até MAX_BUCKETS intervalos por alvo.
+  const RANGES = { 15: true, 60: true, 360: true, 1440: true };
+  const MAX_BUCKETS = 180;
+  api.get('/latency', (req, res) => {
+    const minutes = RANGES[Number(req.query.minutes)] ? Number(req.query.minutes) : 60;
+    const toMs = monitor.now().getTime();
+    const fromMs = toMs - minutes * 60_000;
+    const bucketMs = Math.max(config.intervalMs, Math.ceil((minutes * 60_000) / MAX_BUCKETS));
+    const series = new Map(); // targetId -> Map(bucketIndex -> agg)
+    const onlyId = req.query.targetId ? Number(req.query.targetId) : null;
+    for (const c of store.listChecksSince(new Date(fromMs).toISOString())) {
+      if (onlyId && c.target_id !== onlyId) continue;
+      const t = Date.parse(c.at);
+      const i = Math.floor((t - fromMs) / bucketMs);
+      if (!series.has(c.target_id)) series.set(c.target_id, new Map());
+      const buckets = series.get(c.target_id);
+      let b = buckets.get(i);
+      if (!b) buckets.set(i, (b = { t: fromMs + i * bucketMs, n: 0, fail: 0, sum: 0, okN: 0, max: null }));
+      b.n++;
+      if (c.ok && c.latency_ms !== null) {
+        b.okN++;
+        b.sum += c.latency_ms;
+        b.max = b.max === null ? c.latency_ms : Math.max(b.max, c.latency_ms);
+      } else if (!c.ok) {
+        b.fail++;
+      }
+    }
+    const out = {};
+    for (const [id, buckets] of series) {
+      out[id] = [...buckets.values()]
+        .sort((a, b) => a.t - b.t)
+        .map((b) => ({
+          t: new Date(b.t).toISOString(),
+          avg: b.okN ? Math.round((b.sum / b.okN) * 10) / 10 : null,
+          max: b.max,
+          tests: b.n,
+          fails: b.fail,
+        }));
+    }
+    res.json({ from: new Date(fromMs).toISOString(), to: new Date(toMs).toISOString(), bucketMs, series: out });
+  });
+
   api.get('/events', (req, res) => {
     const targetId = req.query.targetId ? Number(req.query.targetId) : undefined;
     const includeChecks = req.query.pings === '1' || req.query.pings === 'true';

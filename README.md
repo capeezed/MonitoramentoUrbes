@@ -92,7 +92,26 @@ O ping para 8.8.8.8 mostra se a VM consegue chegar à internet. Confirme antes, 
 ping -n 1 8.8.8.8
 ```
 
-Ações na linha de cada equipamento:
+### Painel em blocos
+
+Cada serviço aparece como um bloco, lado a lado. Os que estão com problema aparecem primeiro: **Sem resposta**, depois **Sem dados**, **Respondendo** e **Pausado**. Cada bloco mostra:
+
+- status e tipo de verificação;
+- nome e endereço;
+- latência atual e horário do último teste;
+- um minigráfico da latência na última hora;
+- a situação, quando há algo a notar (ex.: "Falha recente (1 de 3)", "Sem resposta desde 12:48").
+
+**Clique num bloco para ver o detalhe do serviço:**
+
+- **Informações:** endereço, verificação, latência atual, média e máxima no período, disponibilidade (% de testes OK e número de falhas), última verificação e último sucesso.
+- **Gráfico de latência:** escolha o período (15 min, 1 h, 6 h ou 24 h). Passe o mouse para ler o valor de cada ponto, ou use as setas do teclado com o gráfico em foco. As falhas aparecem como marcas vermelhas na base do gráfico.
+- **Histórico só desse serviço:** com ou sem cada teste.
+- **Botões:** Editar e Pausar/Reativar.
+
+O gráfico é desenhado pelo próprio painel, sem bibliotecas externas, então funciona mesmo sem internet na VM. No período de 24 h, os testes são agrupados em intervalos (média por intervalo), e os dados vêm do histórico de testes guardado por `CHECK_RETENTION_DAYS`.
+
+Ações no detalhe de cada equipamento:
 
 - **Editar**: altera nome, endereço ou tipo. Ao trocar o endereço, a contagem reinicia e o status fica **Sem dados** até o novo destino ser testado.
 - **Pausar / Reativar**: o equipamento pausado aparece como **Pausado**, sai da rotina de ping e mantém o histórico. Ao reativar, recebe um teste novo.

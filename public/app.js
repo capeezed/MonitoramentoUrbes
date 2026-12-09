@@ -7,6 +7,8 @@
     sem_dados: 'Sem dados',
     pausado: 'Pausado',
   };
+  // Problemas primeiro: quem olha o painel vê de cara o que está fora.
+  const STATUS_ORDER = { sem_resposta: 0, sem_dados: 1, respondendo: 2, pausado: 3 };
   const EVENT_LABEL = {
     sem_resposta: 'Sem resposta',
     retorno: 'Voltou a responder',
@@ -14,13 +16,16 @@
     edicao: 'Edição',
     pausa: 'Pausado',
     reativacao: 'Reativado',
-    ping_ok: 'Ping OK',
-    ping_falha: 'Ping falhou',
   };
+  const CHECK_TAG = { ping: 'PING', tcp: 'TCP', http: 'HTTP' };
+  const CHECK_NAME = { ping: 'Ping (ICMP)', tcp: 'Porta TCP', http: 'URL HTTP/HTTPS' };
+  const SPARK_MINUTES = 60;
 
   let config = { refreshMs: 30000, loginEnabled: false, failThreshold: 3 };
   let targets = [];
+  let sparkData = { series: {} };
   let editingId = null;
+  let detailId = null;
   let refreshTimer = null;
   let followUpTimer = null;
 
@@ -52,6 +57,13 @@
     }
     return e;
   }
+  function store(key, value) {
+    try {
+      if (value === undefined) return localStorage.getItem(key);
+      localStorage.setItem(key, value);
+    } catch { /* armazenamento indisponível */ }
+    return null;
+  }
 
   // ---------- API ----------
   async function api(method, url, body) {
@@ -78,22 +90,27 @@
     try { await fetch('/api/logout', { method: 'POST' }); } finally { location.href = '/login.html'; }
   }
 
-  // ---------- Painel ----------
+  // ---------- Atualização ----------
   async function refresh() {
     clearTimeout(refreshTimer);
     try {
-      const [{ targets: list }, { events }] = await Promise.all([
+      const [{ targets: list }, { events }, spark] = await Promise.all([
         api('GET', '/api/targets'),
         api('GET', `/api/events?limit=300${historyFilter() ? `&targetId=${historyFilter()}` : ''}${$('includePings').checked ? '&pings=1' : ''}`),
+        api('GET', `/api/latency?minutes=${SPARK_MINUTES}`),
       ]);
       targets = list;
-      renderTargets();
+      sparkData = spark;
+      renderBlocks();
       renderSummary();
       renderFilter();
-      renderEvents(events);
+      renderEvents($('events'), events, true);
+      $('eventsEmpty').hidden = events.length > 0;
+      if (detailId !== null) refreshDetail({ live: true });
       $('loadError').hidden = true;
       $('updated').textContent = `Atualizado às ${fmtTime.format(new Date())}`;
     } catch (e) {
+      if (e.cancelled) return;
       $('loadError').hidden = false;
       $('loadError').textContent = `Não foi possível atualizar o painel: ${e.message}. Nova tentativa em ${Math.round(config.refreshMs / 1000)} s.`;
     } finally {
@@ -104,85 +121,99 @@
   /** Atualiza alguns segundos após cadastro/edição/reativação para mostrar o primeiro teste. */
   function followUp() {
     clearTimeout(followUpTimer);
-    const wait = (config.timeoutMs || 3000) + 1500;
-    followUpTimer = setTimeout(refresh, wait);
+    followUpTimer = setTimeout(refresh, (config.timeoutMs || 3000) + 1500);
   }
 
   function historyFilter() {
     return $('historyFilter').value;
   }
 
-  function statusDetail(t) {
-    if (t.status === 'pausado') return el('span', { class: 'detail' }, 'Fora da rotina de ping');
-    if (t.status === 'sem_resposta' && t.downSince) {
-      return el('span', { class: 'detail' }, `desde ${when(t.downSince)}`);
-    }
+  // ---------- Textos de status ----------
+  function statusNote(t) {
+    if (t.status === 'pausado') return { text: 'Fora da rotina de testes' };
+    if (t.status === 'sem_resposta' && t.downSince) return { text: `Sem resposta desde ${when(t.downSince)}`, warn: true };
     if (t.status === 'sem_dados') {
       if (t.lastCheckOk === false && t.consecutiveFailures > 0) {
-        return el('span', { class: 'detail warn' }, `${t.consecutiveFailures} de ${config.failThreshold} falhas para confirmar`);
+        return { text: `${t.consecutiveFailures} de ${config.failThreshold} falhas para confirmar`, warn: true };
       }
-      return el('span', { class: 'detail' }, 'Aguardando teste');
+      return { text: 'Aguardando teste' };
     }
     if (t.status === 'respondendo' && t.lastCheckOk === false) {
-      return el('span', { class: 'detail warn' }, `Falha recente (${t.consecutiveFailures} de ${config.failThreshold})`);
+      return { text: `Falha recente (${t.consecutiveFailures} de ${config.failThreshold})`, warn: true };
     }
     return null;
   }
-
-  const CHECK_TAG = { ping: 'PING', tcp: 'TCP', http: 'HTTP' };
   function checkLabel(checkType, ok) {
     const what = { ping: 'Ping', tcp: 'Porta', http: 'HTTP' }[checkType] || 'Ping';
     return ok ? `${what} OK` : `${what} falhou`;
   }
-  function addressCell(t) {
-    const ct = t.checkType || 'ping';
-    const tag = el('span', { class: 'check-tag', title: { ping: 'Ping (ICMP)', tcp: 'Porta TCP', http: 'URL HTTP/HTTPS' }[ct] }, CHECK_TAG[ct]);
-    if (ct === 'http') {
-      return [tag, el('span', { class: 'addr url' }, el('a', { href: t.address, target: '_blank', rel: 'noopener noreferrer' }, t.address))];
+  function sortedTargets() {
+    return [...targets].sort((a, b) => (STATUS_ORDER[a.status] ?? 9) - (STATUS_ORDER[b.status] ?? 9)
+      || a.name.localeCompare(b.name, 'pt-BR'));
+  }
+
+  // ---------- Blocos ----------
+  // Os blocos são atualizados no lugar (o elemento <button> de cada serviço é mantido),
+  // para que um clique não se perca quando o tempo real redesenha o painel.
+  const blockEls = new Map();
+  function renderBlocks() {
+    const grid = $('blocks');
+    const list = sortedTargets();
+    const alive = new Set(list.map((t) => t.id));
+    for (const [id, node] of blockEls) {
+      if (!alive.has(id)) { node.remove(); blockEls.delete(id); }
     }
-    return [tag, el('span', { class: 'addr' }, t.address)];
-  }
-
-  function lastCheckCell(t) {
-    if (!t.lastCheckAt) return ['—'];
-    const result = t.lastCheckOk
-      ? el('span', { class: 'detail' }, 'OK')
-      : el('span', { class: 'detail warn' }, t.lastCheckError || 'Falhou');
-    return [when(t.lastCheckAt), result];
-  }
-
-  function renderTargets() {
-    const tbody = $('rows');
-    tbody.replaceChildren(
-      ...targets.map((t) =>
-        el('tr', { class: t.paused ? 'is-paused' : null, 'data-id': t.id },
-          el('td', {}, el('span', { class: 'name' }, t.name), t.type ? el('span', { class: 'type' }, t.type) : null),
-          el('td', {}, addressCell(t)),
-          el('td', {}, el('span', { class: `badge ${t.status}` }, STATUS_LABEL[t.status] || t.status), statusDetail(t)),
-          el('td', { class: 'num', title: t.lastSuccessAt ? `Último sucesso: ${when(t.lastSuccessAt)}` : null }, ms(t.lastLatencyMs)),
-          el('td', {}, ...lastCheckCell(t)),
-          el('td', { class: 'actions-cell' },
-            el('div', { class: 'actions' },
-              el('button', { type: 'button', class: 'btn small', onclick: () => openForm(t) }, 'Editar'),
-              el('button', { type: 'button', class: 'btn small', onclick: (e) => togglePause(t, e.currentTarget) }, t.paused ? 'Reativar' : 'Pausar'),
-              el('button', { type: 'button', class: 'btn small ghost', onclick: () => showHistory(t.id) }, 'Histórico'),
-            ),
-          ),
-        ),
-      ),
-    );
+    list.forEach((t, i) => {
+      let block = blockEls.get(t.id);
+      if (!block) {
+        block = el('button', { type: 'button', 'data-id': t.id, onclick: () => openDetail(t.id) });
+        blockEls.set(t.id, block);
+      }
+      const note = statusNote(t);
+      block.className = `block st-${t.status}`;
+      block.setAttribute('aria-label', `${t.name}: ${STATUS_LABEL[t.status]}. Abrir detalhes`);
+      block.replaceChildren(...blockContent(t, note));
+      if (grid.children[i] !== block) grid.insertBefore(block, grid.children[i] || null);
+    });
     $('empty').hidden = targets.length > 0;
+    drawSparks();
+  }
+
+  function blockContent(t, note) {
+    return [
+      el('div', { class: 'block-top' },
+        el('span', { class: `badge ${t.status}` }, STATUS_LABEL[t.status] || t.status),
+        el('span', { class: 'check-tag', title: CHECK_NAME[t.checkType] }, CHECK_TAG[t.checkType] || 'PING'),
+      ),
+      el('div', { class: 'block-name' }, t.name),
+      el('div', { class: 'block-addr', title: t.address }, t.address),
+      el('div', { class: 'block-value' },
+        el('span', { class: 'big' }, t.status === 'sem_resposta' ? '—' : ms(t.lastLatencyMs)),
+        el('span', { class: 'muted' }, t.lastCheckAt ? `às ${when(t.lastCheckAt)}` : ''),
+      ),
+      el('div', { class: 'spark', 'aria-hidden': 'true' }),
+      el('div', { class: `block-note${note && note.warn ? ' warn' : ''}` }, note ? note.text : ' '),
+    ];
+  }
+
+  function drawSparks() {
+    for (const node of document.querySelectorAll('#blocks .block')) {
+      const id = node.getAttribute('data-id');
+      const points = (sparkData.series && sparkData.series[id]) || [];
+      window.LatencyChart.render(node.querySelector('.spark'), points, sparkData, { compact: true });
+    }
   }
 
   function renderSummary() {
     const count = (s) => targets.filter((t) => t.status === s).length;
     const items = [
-      ['Respondendo', count('respondendo')],
-      ['Sem resposta', count('sem_resposta')],
-      ['Sem dados', count('sem_dados')],
-      ['Pausados', count('pausado')],
+      ['respondendo', 'Respondendo', count('respondendo')],
+      ['sem_resposta', 'Sem resposta', count('sem_resposta')],
+      ['sem_dados', 'Sem dados', count('sem_dados')],
+      ['pausado', 'Pausados', count('pausado')],
     ];
-    $('summary').replaceChildren(...items.map(([label, n]) => el('div', { class: 'pill' }, el('b', {}, n), el('span', {}, label))));
+    $('summary').replaceChildren(...items.map(([cls, label, n]) =>
+      el('div', { class: `pill pill-${cls}` }, el('b', {}, n), el('span', {}, label))));
   }
 
   function renderFilter() {
@@ -195,8 +226,8 @@
     sel.value = targets.some((t) => String(t.id) === current) ? current : '';
   }
 
-  function renderEvents(events) {
-    $('events').replaceChildren(
+  function renderEvents(listEl, events, showName) {
+    listEl.replaceChildren(
       ...events.map((ev) => {
         const isPing = ev.type === 'ping_ok' || ev.type === 'ping_falha';
         const label = isPing ? checkLabel(ev.check_type, ev.type === 'ping_ok') : (EVENT_LABEL[ev.type] || ev.type);
@@ -205,19 +236,95 @@
           el('time', { datetime: ev.at }, fmtDateTime.format(new Date(ev.at))),
           el('div', {},
             el('span', { class: `ev-type ${ev.type}` }, label),
-            `${ev.target_name}${ev.address ? ` (${ev.address})` : ''}`,
+            showName ? `${ev.target_name}${ev.address ? ` (${ev.address})` : ''}` : null,
             detail ? el('span', { class: isPing ? 'inline-detail' : 'detail' }, detail) : null,
           ),
         );
       }),
     );
-    $('eventsEmpty').hidden = events.length > 0;
   }
 
-  function showHistory(id) {
-    $('historyFilter').value = String(id);
-    refresh();
-    document.querySelector('.history').scrollIntoView({ behavior: 'smooth', block: 'start' });
+  // ---------- Detalhe ----------
+  const detail = $('detailDialog');
+  let detailRange = Number(store('detailRange')) || 60;
+
+  function currentDetailTarget() {
+    return targets.find((t) => t.id === detailId);
+  }
+
+  function openDetail(id) {
+    detailId = id;
+    refreshDetail();
+    if (!detail.open) detail.showModal();
+    $('dClose').focus();
+  }
+
+  function closeDetail() {
+    detailId = null;
+    if (detail.open) detail.close();
+  }
+
+  function fact(label, ...value) {
+    return [el('dt', {}, label), el('dd', {}, ...value)];
+  }
+
+  async function refreshDetail(opts = {}) {
+    const t = currentDetailTarget();
+    if (!t) return closeDetail();
+    $('dTitle').textContent = t.name;
+    $('dType').textContent = t.type || '';
+    const badge = $('dBadge');
+    badge.className = `badge ${t.status}`;
+    badge.textContent = STATUS_LABEL[t.status] || t.status;
+    $('dPause').textContent = t.paused ? 'Reativar' : 'Pausar';
+    for (const b of $('dRange').querySelectorAll('button')) {
+      b.setAttribute('aria-pressed', String(Number(b.dataset.min) === detailRange));
+    }
+
+    const note = statusNote(t);
+    const address = t.checkType === 'http'
+      ? el('a', { href: t.address, target: '_blank', rel: 'noopener noreferrer', class: 'addr' }, t.address)
+      : el('span', { class: 'addr' }, t.address);
+    const lastResult = t.lastCheckAt
+      ? [when(t.lastCheckAt), ' · ', t.lastCheckOk ? 'OK' : el('span', { class: 'warn-text' }, t.lastCheckError || 'Falhou')]
+      : ['—'];
+
+    let latency;
+    let events;
+    try {
+      [latency, { events }] = await Promise.all([
+        api('GET', `/api/latency?minutes=${detailRange}&targetId=${t.id}`),
+        api('GET', `/api/events?limit=150&targetId=${t.id}${$('dPings').checked ? '&pings=1' : ''}`),
+      ]);
+    } catch (e) {
+      if (!e.cancelled) $('dFacts').replaceChildren(...fact('Erro', e.message));
+      return;
+    }
+    if (detailId !== t.id) return; // o usuário já abriu outro bloco
+    const points = latency.series[t.id] || [];
+    const tests = points.reduce((s, p) => s + p.tests, 0);
+    const fails = points.reduce((s, p) => s + p.fails, 0);
+    const okPts = points.filter((p) => p.avg !== null);
+    const okN = okPts.reduce((s, p) => s + (p.tests - p.fails), 0);
+    const avg = okN ? okPts.reduce((s, p) => s + p.avg * (p.tests - p.fails), 0) / okN : null;
+    const max = okPts.length ? Math.max(...okPts.map((p) => p.max ?? p.avg)) : null;
+    const rangeLabel = $('dRange').querySelector(`[data-min="${detailRange}"]`).textContent;
+
+    $('dFacts').replaceChildren(
+      ...fact('Endereço', address),
+      ...fact('Verificação', CHECK_NAME[t.checkType] || 'Ping'),
+      ...fact('Latência atual', el('strong', {}, t.status === 'sem_resposta' ? '—' : ms(t.lastLatencyMs))),
+      ...fact(`Média (${rangeLabel})`, ms(avg), max !== null ? el('span', { class: 'muted' }, ` · máx ${ms(max)}`) : null),
+      ...fact(`Disponibilidade (${rangeLabel})`, tests ? `${(((tests - fails) / tests) * 100).toFixed(1).replace('.', ',')}% · ${fails} ${fails === 1 ? 'falha' : 'falhas'} em ${tests} testes` : '—'),
+      ...fact('Última verificação', ...lastResult),
+      ...fact('Último sucesso', when(t.lastSuccessAt)),
+      ...(note ? fact('Situação', el('span', { class: note.warn ? 'warn-text' : '' }, note.text)) : []),
+    );
+    // Atualização automática não redesenha o gráfico enquanto alguém lê um ponto nele.
+    const chart = $('dChart');
+    const reading = chart.matches(':hover') || document.activeElement === chart;
+    if (!(opts.live && reading)) window.LatencyChart.render(chart, points, latency);
+    renderEvents($('dEvents'), events, false);
   }
 
   async function togglePause(t, btn) {
@@ -228,9 +335,30 @@
     } catch (e) {
       if (!e.cancelled) alert(e.message);
     } finally {
+      btn.disabled = false;
       refresh();
     }
   }
+
+  $('dClose').addEventListener('click', closeDetail);
+  detail.addEventListener('close', () => { detailId = null; });
+  detail.addEventListener('click', (e) => { if (e.target === detail) closeDetail(); }); // clique fora fecha
+  $('dEdit').addEventListener('click', () => {
+    const t = currentDetailTarget();
+    if (t) openForm(t);
+  });
+  $('dPause').addEventListener('click', (e) => {
+    const t = currentDetailTarget();
+    if (t) togglePause(t, e.currentTarget);
+  });
+  $('dRange').addEventListener('click', (e) => {
+    const b = e.target.closest('button[data-min]');
+    if (!b) return;
+    detailRange = Number(b.dataset.min);
+    store('detailRange', String(detailRange));
+    refreshDetail();
+  });
+  $('dPings').addEventListener('change', () => refreshDetail());
 
   // ---------- Formulário ----------
   const form = $('targetForm');
@@ -251,7 +379,7 @@
       form.name.value = t.name;
       form.type.value = t.type || '';
       form.checkType.value = t.checkType || 'ping';
-      const hp = t.checkType === 'tcp' ? /^[?(.+?)]?:(d+)$/.exec(t.address) : null;
+      const hp = t.checkType === 'tcp' ? /^\[?(.+?)\]?:(\d+)$/.exec(t.address) : null;
       form.address.value = hp ? hp[1] : t.address;
       form.port.value = hp ? hp[2] : '';
     }
@@ -294,7 +422,7 @@
       checkType: form.checkType.value, port: form.port.value,
     };
     if (!body.name.trim()) return fieldError('name', 'Informe o nome do equipamento.');
-    if (!body.address.trim()) return fieldError('address', 'Informe o IP ou hostname.');
+    if (!body.address.trim()) return fieldError('address', 'Informe o endereço.');
     const btn = $('saveBtn');
     btn.disabled = true;
     try {
@@ -315,14 +443,24 @@
   $('refreshBtn').addEventListener('click', () => refresh());
   $('logoutBtn').addEventListener('click', logout);
   $('historyFilter').addEventListener('change', () => refresh());
-  try { $('includePings').checked = localStorage.getItem('includePings') !== '0'; } catch { /* ignore */ }
+  $('includePings').checked = store('includePings') !== '0';
   $('includePings').addEventListener('change', (e) => {
-    try { localStorage.setItem('includePings', e.target.checked ? '1' : '0'); } catch { /* ignore */ }
+    store('includePings', e.target.checked ? '1' : '0');
     refresh();
   });
 
+  // Redesenha os gráficos quando a largura muda (celular girando, janela redimensionada).
+  let resizeTimer = null;
+  window.addEventListener('resize', () => {
+    clearTimeout(resizeTimer);
+    resizeTimer = setTimeout(() => {
+      drawSparks();
+      if (detailId !== null) refreshDetail();
+    }, 200);
+  });
+
   // ---------- Tempo real (SSE) ----------
-  // O servidor avisa a cada resultado de ping ou alteração; o painel recarrega na hora.
+  // O servidor avisa a cada resultado de teste ou alteração; o painel recarrega na hora.
   // A atualização periódica continua como reserva (e para alvos que ficam sem resultado).
   let liveDebounce = null;
   function setLive(state) {
@@ -330,7 +468,7 @@
     dot.className = `live ${state}`;
     dot.textContent = state === 'on' ? 'Tempo real' : 'Reconectando…';
     dot.title = state === 'on'
-      ? 'Conectado: o painel muda assim que sai um resultado de ping'
+      ? 'Conectado: o painel muda assim que sai um resultado de teste'
       : `Sem conexão em tempo real; atualizando a cada ${Math.round(config.refreshMs / 1000)} s`;
   }
   function connectLive() {
@@ -348,7 +486,7 @@
     });
     es.addEventListener('change', () => {
       clearTimeout(liveDebounce);
-      liveDebounce = setTimeout(refresh, 250);
+      liveDebounce = setTimeout(refresh, 400);
     });
   }
 
@@ -357,7 +495,7 @@
     try {
       config = { ...config, ...(await api('GET', '/api/config')) };
       $('subtitle').textContent =
-        `Teste a cada ${Math.round(config.intervalMs / 1000)} s · timeout ${Math.round(config.timeoutMs / 1000)} s (HTTP ${Math.round((config.httpTimeoutMs || 10000) / 1000)} s) · painel atualiza a cada ${Math.round(config.refreshMs / 1000)} s`;
+        `Teste a cada ${Math.round(config.intervalMs / 1000)} s · timeout ${Math.round(config.timeoutMs / 1000)} s (HTTP ${Math.round((config.httpTimeoutMs || 10000) / 1000)} s)`;
       $('logoutBtn').hidden = !config.loginEnabled;
     } catch { /* usa padrões */ }
     refresh();

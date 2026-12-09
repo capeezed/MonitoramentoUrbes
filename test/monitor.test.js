@@ -448,6 +448,48 @@ test('API: cadastra porta TCP e URL; mesma máquina em portas diferentes não co
   }
 });
 
+test('histórico: no mesmo instante, cadastro vem antes do teste e a queda vem depois', () => {
+  const store = openDb(':memory:');
+  const at = '2026-01-01T00:00:00.000Z';
+  const id = store.insertTarget({ name: 'X', address: '10.0.0.1' }, at);
+  store.addCheck(id, at, false, null, 'Tempo limite excedido', '10.0.0.1');
+  store.addEvent(id, 'sem_resposta', at, '10.0.0.1', '3 testes');
+  store.addEvent(id, 'cadastro', at, '10.0.0.1', 'Cadastrado');
+  const types = store.listTimeline({ targetId: id, includeChecks: true }).map((e) => e.type).reverse();
+  assert.deepEqual(types, ['cadastro', 'ping_falha', 'sem_resposta']);
+  store.close();
+});
+
+test('gráfico: /api/latency agrega por intervalo e filtra por equipamento', async () => {
+  const env = setup();
+  const { server, req } = await listen(env.app);
+  try {
+    const now = Date.now();
+    const a = env.store.insertTarget({ name: 'A', address: '10.0.0.30' }, new Date(now).toISOString());
+    const b = env.store.insertTarget({ name: 'B', address: '10.0.0.31' }, new Date(now).toISOString());
+    const iso = (msAgo) => new Date(now - msAgo).toISOString();
+    env.store.addCheck(a, iso(120_000), true, 10, null, 'x');
+    env.store.addCheck(a, iso(119_000), true, 30, null, 'x');
+    env.store.addCheck(a, iso(60_000), false, null, 'Tempo limite excedido', 'x');
+    env.store.addCheck(b, iso(60_000), true, 5, null, 'y');
+    env.store.addCheck(a, iso(2 * 3600_000), true, 99, null, 'x'); // fora de 1 h
+    const r = await req('GET', '/api/latency?minutes=60');
+    assert.equal(r.status, 200);
+    const sa = r.body.series[a];
+    assert.equal(sa.reduce((s, p) => s + p.tests, 0), 3);
+    assert.equal(sa.reduce((s, p) => s + p.fails, 0), 1);
+    const okPts = sa.filter((p) => p.avg !== null);
+    const okTests = okPts.reduce((s, p) => s + p.tests - p.fails, 0);
+    assert.equal(okTests, 2);
+    assert.equal(okPts.reduce((s, p) => s + p.avg * (p.tests - p.fails), 0) / okTests, 20);
+    assert.equal(Math.max(...okPts.map((p) => p.max)), 30);
+    const only = await req('GET', `/api/latency?minutes=60&targetId=${b}`);
+    assert.deepEqual(Object.keys(only.body.series), [String(b)]);
+  } finally {
+    server.close();
+  }
+});
+
 test('8.8.8.8 só é aceito quando incluído em ALLOWED_NETWORKS', async () => {
   const { assertAllowed } = require('../src/validation');
   await assert.rejects(assertAllowed('8.8.8.8', buildAllowList('172.16.0.0/12')), /fora das redes autorizadas/);
