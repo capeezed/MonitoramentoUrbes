@@ -1,4 +1,4 @@
-# Monitor de Ping da Urbes
+# Monitoramento de Serviços da Urbes
 
 Painel web interno que mostra à TI quais equipamentos respondem a ping (ICMP) e quando deixaram de responder.
 É um projeto independente: tem pasta, processo, porta e banco SQLite próprios, e não altera a aplicação, o banco, a porta nem a configuração do HelpDesk.

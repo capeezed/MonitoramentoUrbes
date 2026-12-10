@@ -1,4 +1,4 @@
-# Registra o Monitor de Ping como tarefa agendada que inicia junto com o Windows (conta SYSTEM).
+# Registra o Monitoramento de Serviços como tarefa agendada que inicia junto com o Windows (conta SYSTEM).
 # Execute em um PowerShell como Administrador, a partir da pasta do projeto na VM:
 #   powershell -ExecutionPolicy Bypass -File .\deploy\instalar-tarefa-windows.ps1 -Port 3001 -Senha "SENHA"
 # -AdminToken (ou -Senha) é a senha da tela de login do painel.
@@ -50,4 +50,4 @@ Register-ScheduledTask -TaskName $TaskName -Action $action -Trigger $trigger -Se
   -Principal $principal -Force | Out-Null
 Write-Host "Tarefa '$TaskName' registrada. Para iniciar agora: Start-ScheduledTask -TaskName $TaskName"
 Write-Host "Libere a porta no firewall apenas para a rede da TI, por exemplo:"
-Write-Host "  New-NetFirewallRule -DisplayName 'Monitor de Ping' -Direction Inbound -Protocol TCP -LocalPort $Port -RemoteAddress 172.16.0.0/12 -Action Allow"
+Write-Host "  New-NetFirewallRule -DisplayName 'Monitoramento de Servicos' -Direction Inbound -Protocol TCP -LocalPort $Port -RemoteAddress 172.16.0.0/12 -Action Allow"

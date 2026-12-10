@@ -1,7 +1,7 @@
 {
   "name": "monitor-ping",
   "version": "0.1.0",
-  "description": "Monitor de Ping da Urbes - painel interno de disponibilidade por ICMP",
+  "description": "Monitoramento de Serviços da Urbes - painel interno de disponibilidade (ping, porta TCP e HTTP)",
   "main": "src/index.js",
   "private": true,
   "scripts": {
