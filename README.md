@@ -138,6 +138,17 @@ Os blocos ficam na ordem que você definir: um serviço novo, ou que mudou de gr
 
 Também dá para escolher o grupo ao adicionar ou editar um serviço. No painel, cada grupo mostra quantos serviços tem e quantos estão sem resposta, e fica com o nome em vermelho quando algum caiu. Clique no nome do grupo para recolher ou mostrar os blocos (o navegador lembra). Sem nenhum grupo criado, o painel fica como antes.
 
+### Alarme sonoro no computador
+
+Quando um serviço fica **Sem resposta por 1 minuto ou mais** (contado a partir da confirmação da queda), o painel mostra uma faixa vermelha piscando com o nome do serviço e, se o som estiver ligado, toca uma sirene curta a cada 4 segundos.
+
+- **Som ligado/desligado:** botão no topo do painel. A escolha fica salva naquele navegador. Ligue no computador que fica com o painel aberto.
+- **Testar alarme:** toca a sirene na hora, mesmo com o som desligado, para conferir volume e caixa de som.
+- **Silenciar:** para o som e esconde a faixa para os serviços que estão fora agora. Se outro serviço cair, ou o mesmo voltar e cair de novo, o alarme toca outra vez.
+- O navegador só libera áudio depois de um clique na página. Se o painel for reaberto (ex.: após reiniciar o PC), o botão mostra **"Clique para ativar o som"** até alguém clicar em qualquer lugar da página.
+- Serviços pausados não disparam o alarme. Sem contato com o servidor do monitor, o alarme não toca (a faixa de "Sem contato" já avisa).
+- O som só toca com o painel aberto (pode ficar em segundo plano ou minimizado, mas o computador não pode estar com o volume no mudo).
+
 ### Alertas (Telegram, Teams ou webhook)
 
 Botão **Alertas**, no topo do painel. O monitor manda mensagem quando um serviço fica **Sem resposta** e, se marcado, quando ele volta (com o tempo que ficou fora). Preencha um ou mais canais:

@@ -112,6 +112,7 @@
       sparkData = spark;
       renderBlocks();
       renderSummary();
+      checkAlarm();
       if (detailId !== null) refreshDetail({ live: true });
       if (groupsDialog.open) renderGroupList();
       $('loadError').hidden = true;
@@ -1124,6 +1125,140 @@
       liveDebounce = setTimeout(refresh, 400);
     });
   }
+
+  // ---------- Alarme sonoro ----------
+  // Apita no computador quando um serviço fica "Sem resposta" por 1 minuto ou mais.
+  // O som precisa ser ligado no botão (o navegador só deixa tocar depois de um clique na página).
+  const ALARM_AFTER_MS = 60_000;
+  const ALARM_REPEAT_MS = 4_000;
+  let soundOn = store('alarmSound') === '1';
+  let audioCtx = null;
+  let lastBeep = 0;
+  const muted = new Map(); // id -> downSince silenciado (uma nova queda volta a apitar)
+
+  function audio() {
+    if (!audioCtx) {
+      const AC = window.AudioContext || window.webkitAudioContext;
+      if (!AC) return null;
+      audioCtx = new AC();
+      audioCtx.addEventListener('statechange', updateSoundBtn);
+    }
+    if (audioCtx.state === 'suspended') audioCtx.resume().catch(() => {});
+    return audioCtx;
+  }
+
+  function beep() {
+    const ctx = audio();
+    if (!ctx || ctx.state !== 'running') return;
+    const t0 = ctx.currentTime + 0.02;
+    const gain = ctx.createGain();
+    gain.connect(ctx.destination);
+    gain.gain.setValueAtTime(0, t0);
+    const osc = ctx.createOscillator();
+    osc.type = 'square';
+    osc.connect(gain);
+    // 3 pares de tons alternados (sirene curta).
+    for (let i = 0; i < 6; i++) {
+      const t = t0 + i * 0.22;
+      osc.frequency.setValueAtTime(i % 2 ? 660 : 990, t);
+      gain.gain.setValueAtTime(0.18, t);
+      gain.gain.setValueAtTime(0, t + 0.18);
+    }
+    osc.start(t0);
+    osc.stop(t0 + 6 * 0.22);
+  }
+
+  function updateSoundBtn() {
+    const b = $('soundBtn');
+    const blocked = soundOn && (!audioCtx || audioCtx.state !== 'running');
+    b.setAttribute('aria-pressed', String(soundOn));
+    b.classList.toggle('blocked', blocked);
+    b.textContent = !soundOn ? '🔇 Som desligado' : blocked ? '🔈 Clique para ativar o som' : '🔊 Som ligado';
+    b.title = soundOn
+      ? 'Apita quando um serviço fica sem resposta por 1 minuto ou mais. Clique para desligar.'
+      : 'Ligar o alarme sonoro (apita quando um serviço fica sem resposta por 1 minuto ou mais)';
+  }
+
+  function alarmingTargets() {
+    if (connLostSince) return []; // dados desatualizados: não apita por engano
+    const now = Date.now();
+    return sortedTargets().filter((t) =>
+      !t.paused && t.status === 'sem_resposta' && t.downSince &&
+      now - new Date(t.downSince).getTime() >= ALARM_AFTER_MS);
+  }
+
+  function checkAlarm() {
+    const down = alarmingTargets();
+    for (const [id, since] of muted) {
+      const t = down.find((x) => x.id === id);
+      if (!t || t.downSince !== since) muted.delete(id); // voltou a responder ou caiu de novo
+    }
+    const active = down.filter((t) => muted.get(t.id) !== t.downSince);
+    const bar = $('alarmBar');
+    if (!active.length) {
+      bar.hidden = true;
+      return;
+    }
+    const oldest = Math.min(...active.map((t) => new Date(t.downSince).getTime()));
+    const mins = Math.max(1, Math.floor((Date.now() - oldest) / 60_000));
+    const ago = mins < 60 ? `${mins} min`
+      : mins < 1440 ? `${Math.floor(mins / 60)} h ${mins % 60} min`
+        : `${Math.floor(mins / 1440)} dia(s)`;
+    $('alarmText').replaceChildren(
+      el('strong', {}, '🚨 Alarme: '),
+      active.length > 1
+        ? `${active.map((t) => t.name).join(', ')} estão sem resposta (o mais antigo há ${ago}).`
+        : `${active[0].name} está sem resposta há ${ago}.`,
+      soundOn ? '' : ' (som desligado)',
+    );
+    bar.hidden = false;
+    if (soundOn && Date.now() - lastBeep >= ALARM_REPEAT_MS) {
+      lastBeep = Date.now();
+      beep();
+    }
+  }
+
+  $('soundBtn').addEventListener('click', () => {
+    if (soundOn && (!audioCtx || audioCtx.state !== 'running')) {
+      // Estava ligado, mas o navegador segurou o áudio: este clique libera.
+      const ctx = audio();
+      if (ctx) ctx.resume().then(beep).finally(updateSoundBtn);
+      return;
+    }
+    soundOn = !soundOn;
+    store('alarmSound', soundOn ? '1' : '0');
+    if (soundOn) {
+      const ctx = audio();
+      if (ctx) ctx.resume().then(beep).catch(() => {}).finally(updateSoundBtn); // bipe de teste
+    }
+    updateSoundBtn();
+    checkAlarm();
+  });
+
+  // Toca o alarme na hora (mesmo com o som desligado) para conferir volume e caixa de som.
+  $('alarmTestBtn').addEventListener('click', () => {
+    const ctx = audio();
+    if (!ctx) {
+      alert('Este navegador não consegue tocar som.');
+      return;
+    }
+    ctx.resume().then(() => {
+      beep();
+      setTimeout(beep, 1600);
+    }).catch(() => {}).finally(updateSoundBtn);
+  });
+
+  $('alarmMute').addEventListener('click', () => {
+    for (const t of alarmingTargets()) muted.set(t.id, t.downSince);
+    checkAlarm();
+  });
+
+  // Som ligado numa visita anterior: o primeiro clique em qualquer lugar da página libera o áudio.
+  document.addEventListener('pointerdown', () => { if (soundOn) audio(); }, { capture: true });
+
+  if (soundOn) audio();
+  updateSoundBtn();
+  setInterval(checkAlarm, 1000);
 
   // ---------- Início ----------
   (async () => {

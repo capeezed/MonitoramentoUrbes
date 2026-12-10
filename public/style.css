@@ -329,6 +329,18 @@ a.btn { text-decoration: none; display: inline-block; }
   position: sticky; top: 0; z-index: 5; padding: 12px 24px; background: #b42318; color: #fff; font-size: .92rem;
 }
 .conn-lost[hidden] { display: none; }
+
+/* Alarme sonoro */
+.alarm-bar {
+  position: sticky; top: 0; z-index: 5; display: flex; flex-wrap: wrap; align-items: center; gap: 10px 16px;
+  padding: 10px 24px; background: #b42318; color: #fff; font-size: .95rem; animation: alarm-blink 1s steps(2, start) infinite;
+}
+.alarm-bar[hidden] { display: none; }
+.alarm-bar .btn { background: #fff; color: #b42318; border-color: #fff; font-weight: 600; }
+@keyframes alarm-blink { 50% { background: #7a1610; } }
+@media (prefers-reduced-motion: reduce) { .alarm-bar { animation: none; } }
+.sound-btn[aria-pressed="true"] { color: var(--ok); border-color: var(--ok); }
+.sound-btn.blocked { color: var(--warn); border-color: var(--warn); }
 body.disconnected .groups, body.disconnected .summary { opacity: .45; filter: grayscale(.6); }
 
 /* Janelas maiores (grupos, alertas) */
@@ -407,7 +419,7 @@ dialog.wide { width: min(640px, calc(100vw - 24px)); max-height: calc(100vh - 32
 .report-notes p { margin: 0 0 6px; }
 @media (max-width: 800px) { .report-summary { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 @media print {
-  .no-print, .conn-lost { display: none !important; }
+  .no-print, .conn-lost, .alarm-bar { display: none !important; }
   body { background: #fff; color: #000; font-size: 11px; }
   .top { border: 0; padding: 0 0 8px; }
   main { padding: 0; max-width: none; }

@@ -15,6 +15,8 @@
     <div class="top-actions">
       <span class="live off" id="live">Conectando…</span>
       <span class="updated" id="updated" aria-live="polite"></span>
+      <button type="button" class="btn ghost sound-btn" id="soundBtn" aria-pressed="false">🔇 Som desligado</button>
+      <button type="button" class="btn ghost" id="alarmTestBtn" title="Toca o alarme uma vez para conferir o volume">Testar alarme</button>
       <button type="button" class="btn ghost" id="refreshBtn" title="Atualizar agora">Atualizar</button>
       <a class="btn ghost" href="relatorio.html">Relatório</a>
       <button type="button" class="btn ghost" id="groupsBtn">Grupos</button>
@@ -25,6 +27,10 @@
   </header>
 
   <div class="conn-lost" id="connLost" role="alert" hidden></div>
+  <div class="alarm-bar" id="alarmBar" role="alert" hidden>
+    <span id="alarmText"></span>
+    <button type="button" class="btn" id="alarmMute">Silenciar</button>
+  </div>
 
   <main>
     <section class="summary" id="summary" aria-label="Filtrar por status"></section>
