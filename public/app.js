@@ -94,18 +94,14 @@
   async function refresh() {
     clearTimeout(refreshTimer);
     try {
-      const [{ targets: list }, { events }, spark] = await Promise.all([
+      const [{ targets: list }, spark] = await Promise.all([
         api('GET', '/api/targets'),
-        api('GET', `/api/events?limit=300${historyFilter() ? `&targetId=${historyFilter()}` : ''}${$('includePings').checked ? '&pings=1' : ''}`),
         api('GET', `/api/latency?minutes=${SPARK_MINUTES}`),
       ]);
       targets = list;
       sparkData = spark;
       renderBlocks();
       renderSummary();
-      renderFilter();
-      renderEvents($('events'), events, true);
-      $('eventsEmpty').hidden = events.length > 0;
       if (detailId !== null) refreshDetail({ live: true });
       $('loadError').hidden = true;
       $('updated').textContent = `Atualizado às ${fmtTime.format(new Date())}`;
@@ -122,10 +118,6 @@
   function followUp() {
     clearTimeout(followUpTimer);
     followUpTimer = setTimeout(refresh, (config.timeoutMs || 3000) + 1500);
-  }
-
-  function historyFilter() {
-    return $('historyFilter').value;
   }
 
   // ---------- Textos de status ----------
@@ -244,16 +236,6 @@
     } else {
       note.hidden = true;
     }
-  }
-
-  function renderFilter() {
-    const sel = $('historyFilter');
-    const current = sel.value;
-    sel.replaceChildren(
-      el('option', { value: '' }, 'Todos'),
-      ...targets.map((t) => el('option', { value: t.id }, `${t.name} (${t.address})`)),
-    );
-    sel.value = targets.some((t) => String(t.id) === current) ? current : '';
   }
 
   function renderEvents(listEl, events, showName) {
@@ -472,12 +454,6 @@
   $('addBtn').addEventListener('click', () => openForm(null));
   $('refreshBtn').addEventListener('click', () => refresh());
   $('logoutBtn').addEventListener('click', logout);
-  $('historyFilter').addEventListener('change', () => refresh());
-  $('includePings').checked = store('includePings') !== '0';
-  $('includePings').addEventListener('change', (e) => {
-    store('includePings', e.target.checked ? '1' : '0');
-    refresh();
-  });
 
   // Redesenha os gráficos quando a largura muda (celular girando, janela redimensionada).
   let resizeTimer = null;

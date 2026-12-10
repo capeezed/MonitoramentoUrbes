@@ -144,11 +144,10 @@ Exemplo de cadastro:
 
 ### Histórico de pings
 
-O monitor grava o resultado de cada ping no SQLite (horário, OK ou falha, latência ou motivo da falha). Esses registros aparecem na mesma linha do tempo do histórico, misturados aos eventos.
+O monitor grava o resultado de cada teste no SQLite (horário, OK ou falha, latência ou motivo da falha). O histórico fica no detalhe de cada serviço (clique no bloco), misturado aos eventos.
 
-- A opção **Incluir pings** liga e desliga a exibição dos pings. Desligada, o histórico mostra só as mudanças de status e as ações dos responsáveis.
-- Combine com o filtro **Equipamento** para ver os pings de um equipamento só.
-- O painel mostra os 300 registros mais recentes.
+- A opção **Incluir testes** liga e desliga a exibição dos testes. Desligada, o histórico mostra só as mudanças de status e as ações dos responsáveis.
+- O detalhe mostra os 150 registros mais recentes daquele serviço.
 - Por padrão, o monitor guarda 30 dias de pings (`CHECK_RETENTION_DAYS`) e apaga os mais antigos automaticamente.
 - Volume esperado: com 10 equipamentos, são cerca de 14 mil registros por dia, ou uns 430 mil em 30 dias. Isso dá algumas dezenas de MB no banco.
 
