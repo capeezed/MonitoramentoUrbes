@@ -7,8 +7,6 @@
     sem_dados: 'Sem dados',
     pausado: 'Pausado',
   };
-  // Problemas primeiro: quem olha o painel vê de cara o que está fora.
-  const STATUS_ORDER = { sem_resposta: 0, sem_dados: 1, respondendo: 2, pausado: 3 };
   const EVENT_LABEL = {
     sem_resposta: 'Sem resposta',
     retorno: 'Voltou a responder',
@@ -177,9 +175,9 @@
     const what = { ping: 'Ping', tcp: 'Porta', http: 'HTTP' }[checkType] || 'Ping';
     return ok ? `${what} OK` : `${what} falhou`;
   }
+  /** Ordem definida arrastando os blocos (posição); empate por nome. */
   function sortedTargets() {
-    return [...targets].sort((a, b) => (STATUS_ORDER[a.status] ?? 9) - (STATUS_ORDER[b.status] ?? 9)
-      || a.name.localeCompare(b.name, 'pt-BR'));
+    return [...targets].sort((a, b) => (a.position ?? 0) - (b.position ?? 0) || a.name.localeCompare(b.name, 'pt-BR'));
   }
 
   // ---------- Blocos (agrupados) ----------
@@ -372,6 +370,7 @@
     // Mostra todos os grupos como destino; os blocos se acomodam com animação.
     dropMode = true;
     flip(() => renderBlocks({ force: true }));
+    state.originNextId = nextBlockId(state.block);
     updateHover(state);
     autoScroll(state);
   }
@@ -392,6 +391,30 @@
     updateHover(state);
   }
 
+  function nextBlockId(node) {
+    let n = node.nextElementSibling;
+    while (n && !n.dataset.id) n = n.nextElementSibling;
+    return n ? Number(n.dataset.id) : null;
+  }
+
+  /**
+   * Bloco antes do qual o arrastado deve entrar, pela posição do ponteiro na grade (ordem de leitura).
+   * Usa a posição de layout (offset), que não muda durante as animações; null = no fim.
+   */
+  function insertBeforeAt(grid, x, y, moving) {
+    const gr = grid.getBoundingClientRect();
+    const px = x - gr.left;
+    const py = y - gr.top;
+    for (const b of grid.children) {
+      if (b === moving || !b.dataset.id) continue;
+      const left = b.offsetLeft - grid.offsetLeft;
+      const top = b.offsetTop - grid.offsetTop;
+      if (py < top) return b; // ponteiro numa linha acima deste bloco
+      if (py <= top + b.offsetHeight && px < left + b.offsetWidth / 2) return b;
+    }
+    return null;
+  }
+
   function updateHover(state) {
     const under = document.elementFromPoint(state.x, state.y);
     const section = under && under.closest('.group');
@@ -400,6 +423,17 @@
     for (const [k, entry] of sectionEls) {
       entry.section.classList.toggle('drop-target', k === key && k !== state.originKey);
       entry.section.classList.toggle('drop-origin', k === state.originKey);
+    }
+    // Abre o espaço no lugar onde o bloco vai entrar (os vizinhos deslizam).
+    const entry = key && sectionEls.get(key);
+    if (entry && !entry.section.classList.contains('collapsed')) {
+      const before = insertBeforeAt(entry.grid, state.x, state.y, state.block);
+      const alreadyThere = state.block.parentElement === entry.grid
+        && (before ? state.block.nextElementSibling === before : nextBlockId(state.block) === null);
+      if (!alreadyThere) {
+        flip(() => entry.grid.insertBefore(state.block, before));
+        entry.empty.hidden = true;
+      }
     }
     const moving = key && key !== state.originKey;
     state.dest.textContent = moving ? `→ ${groupNameOfKey(key)}` : '';
@@ -425,7 +459,14 @@
     suppressClick = true;
     setTimeout(() => { suppressClick = false; }, 50);
     const key = state.hoverKey;
-    if (key && key !== state.originKey && (key === 'none' || groups.some((g) => groupKey(g.id) === key))) dropInto(state, key);
+    const entry = key && sectionEls.get(key);
+    const validKey = key && (key === 'none' || groups.some((g) => groupKey(g.id) === key));
+    if (!validKey || !entry) return cancelDrag(state);
+    const collapsedDest = entry.section.classList.contains('collapsed');
+    // Grupo recolhido: entra no fim. Senão: antes do bloco que ficou logo depois do espaço aberto.
+    const beforeId = collapsedDest || state.block.parentElement !== entry.grid ? null : nextBlockId(state.block);
+    const changed = key !== state.originKey || beforeId !== state.originNextId;
+    if (changed) dropInto(state, key, beforeId);
     else cancelDrag(state);
   }
 
@@ -477,20 +518,29 @@
     endDrag();
     state.stopped = true; // para o auto-scroll; o bloco segue marcado até o fim da animação
     if (state.dest) state.dest.hidden = true;
+    flip(() => renderBlocks({ force: true })); // devolve o bloco ao lugar original (os vizinhos deslizam de volta)
     await flyGhost(state, state.block.getBoundingClientRect());
     finishDrag(state);
   }
 
-  async function dropInto(state, key) {
+  async function dropInto(state, key, beforeId) {
     endDrag();
     state.stopped = true;
     const t = targets.find((x) => x.id === state.id);
-    const previous = t.groupId;
     const groupId = key === 'none' ? null : Number(key.slice(1));
-    t.groupId = groupId; // muda já na tela; o servidor confirma em seguida
+    // Aplica já na tela (grupo e ordem); o servidor confirma em seguida.
+    const snapshot = targets.map((x) => [x, x.groupId, x.position]);
+    const known = new Set(groups.map((g) => g.id));
+    const sameGroup = (x) => (x.groupId && known.has(x.groupId) ? x.groupId : null) === groupId;
+    const members = sortedTargets().filter((x) => x !== t && sameGroup(x));
+    let at = beforeId ? members.findIndex((x) => x.id === beforeId) : -1;
+    if (at < 0) at = members.length;
+    members.splice(at, 0, t);
+    t.groupId = groupId;
+    members.forEach((x, i) => { x.position = i + 1; });
     state.block.classList.add('drag-origin');
     for (const entry of sectionEls.values()) entry.section.classList.remove('drop-target', 'drop-origin');
-    const request = api('POST', `/api/targets/${t.id}/group`, { groupId });
+    const request = api('POST', `/api/targets/${t.id}/group`, { groupId, beforeId });
 
     // Abre espaço no grupo de destino (os outros blocos deslizam) e voa o fantasma até lá.
     flip(() => renderBlocks({ force: true }));
@@ -507,13 +557,13 @@
         { transform: 'scale(1)', boxShadow: '0 0 0 0 transparent' },
       ], { duration: 420, easing: 'ease-out' });
     }
-    if (destSection) animate(destSection.head, [{ backgroundColor: 'color-mix(in srgb, var(--primary) 18%, transparent)' }, { backgroundColor: 'transparent' }], { duration: 700 });
+    if (destSection && key !== state.originKey) animate(destSection.head, [{ backgroundColor: 'color-mix(in srgb, var(--primary) 18%, transparent)' }, { backgroundColor: 'transparent' }], { duration: 700 });
 
     try {
       await request;
     } catch (e) {
       if (e.cancelled) return;
-      t.groupId = previous; // não deu certo: volta o bloco para onde estava
+      for (const [x, g, p] of snapshot) { x.groupId = g; x.position = p; } // não deu certo: volta tudo como estava
       flip(() => renderBlocks({ force: true }));
       $('loadError').hidden = false;
       $('loadError').textContent = `Não foi possível mover "${t.name}": ${e.message}`;

@@ -77,10 +77,17 @@ function migrate(db) {
   if (!cols.includes('group_id')) {
     db.exec('ALTER TABLE targets ADD COLUMN group_id INTEGER REFERENCES groups(id)');
   }
+  if (!cols.includes('position')) {
+    // Ordem dos blocos dentro do grupo (definida arrastando). Começa em ordem alfabética.
+    db.exec('ALTER TABLE targets ADD COLUMN position INTEGER NOT NULL DEFAULT 0');
+    const ids = db.prepare('SELECT id FROM targets ORDER BY name COLLATE NOCASE, id').all();
+    const upd = db.prepare('UPDATE targets SET position = ? WHERE id = ?');
+    ids.forEach((r, i) => upd.run(i + 1, r.id));
+  }
 }
 
 const UPDATABLE = new Set([
-  'name', 'address', 'check_type', 'group_id', 'type', 'paused', 'status', 'confirmed_state', 'consecutive_failures',
+  'name', 'address', 'check_type', 'group_id', 'position', 'type', 'paused', 'status', 'confirmed_state', 'consecutive_failures',
   'status_changed_at', 'down_since', 'last_check_at', 'last_check_ok', 'last_check_error',
   'last_latency_ms', 'last_success_at',
 ]);
@@ -93,7 +100,7 @@ class Store {
     this.db.close();
   }
   listTargets() {
-    return this.db.prepare('SELECT * FROM targets ORDER BY name COLLATE NOCASE, id').all();
+    return this.db.prepare('SELECT * FROM targets ORDER BY position, name COLLATE NOCASE, id').all();
   }
   getTarget(id) {
     return this.db.prepare('SELECT * FROM targets WHERE id = ?').get(id);
@@ -103,8 +110,8 @@ class Store {
   }
   insertTarget({ name, address, type, checkType = 'ping', groupId = null }, now) {
     const r = this.db
-      .prepare(`INSERT INTO targets (name, address, type, check_type, group_id, status, created_at, updated_at)
-                VALUES (?, ?, ?, ?, ?, 'sem_dados', ?, ?)`)
+      .prepare(`INSERT INTO targets (name, address, type, check_type, group_id, position, status, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, (SELECT COALESCE(MAX(position), 0) + 1 FROM targets), 'sem_dados', ?, ?)`)
       .run(name, address, type || null, checkType, groupId ?? null, now, now);
     return Number(r.lastInsertRowid);
   }
@@ -177,6 +184,10 @@ class Store {
   pruneChecks(beforeIso) {
     return Number(this.db.prepare('DELETE FROM checks WHERE at < ?').run(beforeIso).changes);
   }
+  nextPosition() {
+    return this.db.prepare('SELECT COALESCE(MAX(position), 0) + 1 AS p FROM targets').get().p;
+  }
+
   // ---------- Grupos ----------
   listGroups() {
     return this.db.prepare('SELECT * FROM groups ORDER BY position, id').all();
@@ -205,13 +216,28 @@ class Store {
     const upd = this.db.prepare('UPDATE groups SET position = ? WHERE id = ?');
     this.tx(() => list.forEach((g, pos) => upd.run(pos + 1, g.id)));
   }
+  /**
+   * Coloca o equipamento no grupo (null = sem grupo), antes de "beforeId" (ou no fim),
+   * e renumera a ordem do grupo de destino.
+   */
+  moveTarget(id, groupId, beforeId, now) {
+    this.tx(() => {
+      const inGroup = this.listTargets().filter((t) => (t.group_id ?? null) === groupId && t.id !== id);
+      let at = beforeId ? inGroup.findIndex((t) => t.id === beforeId) : -1;
+      if (at < 0) at = inGroup.length;
+      const ordered = [...inGroup.slice(0, at).map((t) => t.id), id, ...inGroup.slice(at).map((t) => t.id)];
+      const upd = this.db.prepare('UPDATE targets SET position = ?, group_id = ?, updated_at = ? WHERE id = ?');
+      // A posição só é comparada dentro do mesmo grupo, então cada grupo pode usar 1, 2, 3...
+      ordered.forEach((tid, i) => upd.run(i + 1, groupId, now, tid));
+    });
+  }
   /** Define quais equipamentos ficam no grupo: os da lista entram, os que saíram ficam "Sem grupo". */
   setGroupMembers(id, targetIds, now) {
     const ids = new Set(targetIds);
     this.tx(() => {
       for (const t of this.listTargets()) {
         const inGroup = t.group_id === id;
-        if (ids.has(t.id) && !inGroup) this.updateTarget(t.id, { group_id: id }, now);
+        if (ids.has(t.id) && !inGroup) this.updateTarget(t.id, { group_id: id, position: this.nextPosition() }, now); // entra no fim
         else if (!ids.has(t.id) && inGroup) this.updateTarget(t.id, { group_id: null }, now);
       }
     });

@@ -5,6 +5,8 @@
   const fmtDate = new Intl.DateTimeFormat('pt-BR', { dateStyle: 'short' });
   const fmtDateTime = new Intl.DateTimeFormat('pt-BR', { dateStyle: 'short', timeStyle: 'short' });
   let report = null;
+  // Grupo escolhido: '' = geral, 'none' = sem grupo, ou o id. Fica na URL (?grupo=) para salvar/compartilhar o link.
+  let groupSel = new URLSearchParams(location.search).get('grupo') || '';
 
   function el(tag, attrs = {}, ...children) {
     const e = document.createElement(tag);
@@ -93,6 +95,7 @@
       return;
     }
     report = { ...data, label: `${fmtDate.format(from)} a ${fmtDate.format(new Date(to.getTime() - 1))}` };
+    fillGroupOptions();
     render();
   }
 
@@ -109,26 +112,103 @@
     };
   }
 
+  const groupKeyOf = (r) => (r.groupId ? String(r.groupId) : 'none');
+
+  function fillGroupOptions() {
+    const sel = $('groupFilter');
+    const hasNone = report.rows.some((r) => !r.groupId);
+    const opts = [el('option', { value: '' }, 'Geral (todos os grupos)'),
+      ...report.groups.map((g) => el('option', { value: String(g.id) }, g.name))];
+    if (hasNone && report.groups.length) opts.push(el('option', { value: 'none' }, 'Sem grupo'));
+    sel.replaceChildren(...opts);
+    if (![...sel.options].some((o) => o.value === groupSel)) groupSel = '';
+    sel.value = groupSel;
+    sel.closest('.field').hidden = report.groups.length === 0; // sem grupos criados, só existe o geral
+  }
+
+  function selectedName() {
+    if (!groupSel) return '';
+    if (groupSel === 'none') return 'Sem grupo';
+    const g = report.groups.find((x) => String(x.id) === groupSel);
+    return g ? g.name : '';
+  }
+
+  function setGroup(value) {
+    groupSel = value;
+    const url = new URL(location.href);
+    if (value) url.searchParams.set('grupo', value);
+    else url.searchParams.delete('grupo');
+    history.replaceState(null, '', url);
+    $('groupFilter').value = value;
+    render();
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  }
+
+  function visibleRows() {
+    return groupSel ? report.rows.filter((r) => groupKeyOf(r) === groupSel) : report.rows;
+  }
+
   function render() {
-    const { rows } = report;
+    const rows = visibleRows();
+    const name = selectedName();
     const until = new Date(report.to);
-    $('periodLabel').textContent = `Período: ${report.label}${until < new Date(Date.now() - 60_000) ? '' : ` (até agora, ${fmtDateTime.format(until)})`}`;
+    $('periodLabel').textContent = `${name ? `Grupo ${name} · ` : ''}Período: ${report.label}${until < new Date(Date.now() - 60_000) ? '' : ` (até agora, ${fmtDateTime.format(until)})`}`;
+    document.title = `Relatório${name ? ` · ${name}` : ''} · Monitoramento de Serviços`;
     $('csvBtn').disabled = !rows.length;
     $('printBtn').disabled = !rows.length;
     $('reportEmpty').hidden = rows.length > 0;
+    $('detailTitle').textContent = name ? `Serviços do grupo ${name}` : 'Serviços';
 
     const all = totals(rows);
-    const worst = rows.filter((r) => r.availability !== null).sort((a, b) => a.availability - b.availability)[0];
+    const worst = worstOf(rows);
     const tile = (label, value, cls, extra) => el('div', { class: 'stat' }, el('span', { class: 'stat-label' }, label),
       el('strong', { class: `stat-value ${cls || ''}` }, value), extra ? el('span', { class: 'stat-extra' }, extra) : null);
     $('reportSummary').replaceChildren(
-      tile('Disponibilidade geral', pct(all.availability), availClass(all.availability), `${rows.length} serviços`),
+      tile(name ? `Disponibilidade do grupo` : 'Disponibilidade geral', pct(all.availability), availClass(all.availability), `${rows.length} ${rows.length === 1 ? 'serviço' : 'serviços'}`),
       tile('Quedas', String(all.outages), all.outages ? 'av-bad' : 'av-good'),
-      tile('Tempo total fora', duration(all.downMs), '', 'somando todos os serviços'),
+      tile('Tempo total fora', duration(all.downMs), '', 'somando os serviços'),
       tile('Menor disponibilidade', worst ? pct(worst.availability) : '—', worst ? availClass(worst.availability) : '', worst ? worst.name : null),
     );
 
-    // Linhas agrupadas: cabeçalho de grupo com o total do grupo.
+    renderCompare();
+    renderRows(rows);
+    renderNotes();
+  }
+
+  function worstOf(rows) {
+    return rows.filter((r) => r.availability !== null).sort((a, b) => a.availability - b.availability)[0];
+  }
+
+  /** Visão geral: uma linha por grupo para comparar; clicar abre o relatório do grupo. */
+  function renderCompare() {
+    const section = $('groupCompare');
+    const byGroup = new Map();
+    for (const r of report.rows) {
+      const k = groupKeyOf(r);
+      if (!byGroup.has(k)) byGroup.set(k, { name: r.group || 'Sem grupo', rows: [] });
+      byGroup.get(k).rows.push(r);
+    }
+    section.hidden = !!groupSel || report.groups.length === 0 || byGroup.size === 0;
+    if (section.hidden) return;
+    $('groupCompareBody').replaceChildren(...[...byGroup].map(([k, g]) => {
+      const t = totals(g.rows);
+      const w = worstOf(g.rows);
+      const open = el('button', { type: 'button', class: 'linkish', title: `Abrir o relatório do grupo ${g.name}` }, g.name);
+      open.addEventListener('click', () => setGroup(k));
+      return el('tr', {},
+        el('th', { scope: 'row', class: 'group-cell' }, open),
+        el('td', { class: 'num' }, g.rows.length),
+        el('td', { class: `num ${availClass(t.availability)}` }, pct(t.availability)),
+        el('td', { class: 'num' }, t.outages),
+        el('td', { class: 'num' }, duration(t.downMs)),
+        el('td', { class: 'num' }, duration(t.longestMs)),
+        el('td', {}, w ? [el('span', { class: availClass(w.availability) }, pct(w.availability)), ` · ${w.name}`] : '—'),
+      );
+    }));
+  }
+
+  function renderRows(rows) {
+    // Na visão geral: cabeçalho de grupo com o total do grupo. No relatório de um grupo, só os serviços.
     const body = [];
     const byGroup = new Map();
     for (const r of rows) {
@@ -136,7 +216,7 @@
       if (!byGroup.has(key)) byGroup.set(key, []);
       byGroup.get(key).push(r);
     }
-    const showGroups = [...byGroup.keys()].some((k) => k);
+    const showGroups = !groupSel && [...byGroup.keys()].some((k) => k);
     for (const [group, list] of byGroup) {
       if (showGroups) {
         const t = totals(list);
@@ -167,7 +247,9 @@
       }
     }
     $('reportBody').replaceChildren(...body);
+  }
 
+  function renderNotes() {
     const since = report.checksSince ? new Date(report.checksSince) : null;
     $('retentionNote').textContent = since && since > new Date(report.from)
       ? `Testes e latência média só existem a partir de ${fmtDateTime.format(since)} (o monitor guarda ${report.retentionDays} dias de testes). Disponibilidade, quedas e tempo fora usam os eventos, que ficam guardados para sempre.`
@@ -181,7 +263,7 @@
     const q = (s) => `"${String(s ?? '').replace(/"/g, '""')}"`;
     const head = ['Grupo', 'Serviço', 'Endereço', 'Verificação', 'Disponibilidade (%)', 'Quedas', 'Tempo fora (min)', 'Maior queda (min)', 'Latência média (ms)', 'Testes', 'Testes com falha', 'Tempo monitorado (h)'];
     const lines = [head.map(q).join(';')];
-    for (const r of report.rows) {
+    for (const r of visibleRows()) {
       lines.push([
         q(r.group || 'Sem grupo'), q(r.name), q(r.address), q(CHECK_TAG[r.checkType] || 'PING'),
         r.availability === null ? '' : num(r.availability * 100, 3), r.outages, minutes(r.downMs), minutes(r.longestMs),
@@ -190,7 +272,7 @@
     }
     // BOM + ";" para o Excel em português abrir com acentos e colunas certas.
     const blob = new Blob(['﻿' + lines.join('\r\n')], { type: 'text/csv;charset=utf-8' });
-    const a = el('a', { href: URL.createObjectURL(blob), download: `disponibilidade_${report.label.replace(/\//g, '-').replace(/ /g, '_')}.csv` });
+    const a = el('a', { href: URL.createObjectURL(blob), download: `disponibilidade_${selectedName() ? `${selectedName().replace(/[^\p{L}\p{N}]+/gu, '-')}_` : ''}${report.label.replace(/\//g, '-').replace(/ /g, '_')}.csv` });
     document.body.append(a);
     a.click();
     setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 1000);
@@ -199,6 +281,7 @@
   $('preset').addEventListener('change', () => { syncCustom(); if ($('preset').value !== 'custom') load(); });
   $('periodForm').addEventListener('submit', (e) => { e.preventDefault(); load(); });
   $('csvBtn').addEventListener('click', csv);
+  $('groupFilter').addEventListener('change', (e) => setGroup(e.target.value));
   $('printBtn').addEventListener('click', () => window.print());
   syncCustom();
   load();

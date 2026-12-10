@@ -127,11 +127,14 @@ Botão **Grupos**, no topo do painel:
 - **Ordem:** as setas ↑ ↓ mudam a ordem dos grupos no painel.
 - **Excluir:** os serviços do grupo ficam em "Sem grupo"; nada é apagado.
 
-**Arrastar e soltar:** no painel, arraste um bloco até outro grupo (ou até "Sem grupo") e solte. O grupo de destino fica destacado e o bloco entra nele com animação.
+**Arrastar e soltar:** no painel, arraste um bloco para outra posição ou para outro grupo (ou "Sem grupo") e solte. Enquanto você arrasta, o espaço onde ele vai entrar se abre e os vizinhos deslizam. Ao soltar, o bloco entra ali com animação e a nova ordem fica salva (vale para todos que abrirem o painel).
 - Com o mouse, basta segurar e arrastar; um clique simples continua abrindo o detalhe.
 - No celular, segure o bloco por meio segundo antes de arrastar.
 - Para cancelar, tecle **Esc** ou solte fora de um grupo.
 - Perto da borda da tela, a página rola sozinha. Durante o arraste, aparecem também os grupos vazios e o "Sem grupo".
+- Soltando no título de um grupo recolhido, o serviço entra no fim desse grupo.
+
+Os blocos ficam na ordem que você definir: um serviço novo, ou que mudou de grupo pelo formulário, entra no fim. Quem caiu continua fácil de achar: o bloco fica vermelho, o nome do grupo também, e o contador **Sem resposta** do topo filtra só esses.
 
 Também dá para escolher o grupo ao adicionar ou editar um serviço. No painel, cada grupo mostra quantos serviços tem e quantos estão sem resposta, e fica com o nome em vermelho quando algum caiu. Clique no nome do grupo para recolher ou mostrar os blocos (o navegador lembra). Sem nenhum grupo criado, o painel fica como antes.
 
@@ -160,7 +163,13 @@ Botão **Relatório**, no topo do painel. Escolha o período (este mês, mês pa
 - **Quedas, tempo fora e maior queda:** uma queda vai de **Sem resposta** confirmado até o serviço voltar.
 - **Latência média e testes (falhas):** só existem para os dias guardados (`CHECK_RETENTION_DAYS`, padrão 30).
 
-Disponibilidade e quedas vêm dos eventos, que ficam guardados para sempre, então dá para tirar relatório de meses anteriores. **Exportar planilha (CSV)** gera um arquivo que abre direto no Excel em português. **Imprimir / PDF** usa a impressão do navegador.
+**Por grupo:** no campo **Grupo**, escolha **Geral** ou um grupo específico.
+- **Geral:** traz o resumo de tudo, a tabela **Comparativo por grupo** (disponibilidade, quedas, tempo fora e o pior serviço de cada grupo) e a lista de todos os serviços, separada por grupo.
+- **Um grupo:** o resumo e a lista ficam só com os serviços dele. Clicar no nome de um grupo no comparativo também abre esse relatório.
+- O endereço da página guarda o grupo escolhido (ex.: `relatorio.html?grupo=2`), então dá para salvar nos favoritos ou mandar o link.
+- A planilha e a impressão saem com o que estiver na tela (o geral ou só o grupo).
+
+A ordem dos serviços segue a do painel. Disponibilidade e quedas vêm dos eventos, que ficam guardados para sempre, então dá para tirar relatório de meses anteriores. **Exportar planilha (CSV)** gera um arquivo que abre direto no Excel em português. **Imprimir / PDF** usa a impressão do navegador.
 
 ### Aviso quando o monitor sai do ar
 

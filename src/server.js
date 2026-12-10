@@ -27,6 +27,7 @@ function createApp({ store, monitor, config, allowList, lookup, alerter = null }
       address: t.address,
       checkType: t.check_type || 'ping',
       groupId: t.group_id ?? null,
+      position: t.position ?? 0,
       type: t.type,
       paused: !!t.paused,
       status: displayStatus(t, monitor.now().getTime(), config.staleMs),
@@ -191,6 +192,7 @@ function createApp({ store, monitor, config, allowList, lookup, alerter = null }
           groupId: g ? g.id : null,
           group: g ? g.name : null,
           groupPosition: g ? g.position : Number.MAX_SAFE_INTEGER,
+          position: t.position ?? 0,
           paused: !!t.paused,
           ...a,
           tests: c ? c.tests : 0,
@@ -198,8 +200,8 @@ function createApp({ store, monitor, config, allowList, lookup, alerter = null }
           avgLatencyMs: c && c.avg_latency !== null ? Math.round(c.avg_latency * 10) / 10 : null,
         };
       })
-      .sort((x, y) => x.groupPosition - y.groupPosition || x.name.localeCompare(y.name, 'pt-BR'));
-    res.json({ from: fromIso, to: toIso, checksSince: store.oldestCheckAt(), retentionDays: config.checkRetentionDays, rows });
+      .sort((x, y) => x.groupPosition - y.groupPosition || x.position - y.position || x.name.localeCompare(y.name, 'pt-BR'));
+    res.json({ from: fromIso, to: toIso, groups: store.listGroups().map((x) => ({ id: x.id, name: x.name })), checksSince: store.oldestCheckAt(), retentionDays: config.checkRetentionDays, rows });
   });
 
   api.get('/targets', (req, res) => {
@@ -279,6 +281,7 @@ function createApp({ store, monitor, config, allowList, lookup, alerter = null }
     const fields = { name: data.name, type: data.type, group_id: groupId };
     const changes = [];
     if (groupId !== (t.group_id ?? null)) {
+      fields.position = store.nextPosition(); // trocou de grupo pelo formulário: entra no fim
       const gName = (id) => (id ? store.getGroup(id)?.name || '?' : 'sem grupo');
       changes.push(`grupo ${gName(t.group_id)} → ${gName(groupId)}`);
     }
@@ -315,14 +318,18 @@ function createApp({ store, monitor, config, allowList, lookup, alerter = null }
     res.json(serialize(store.getTarget(t.id)));
   });
 
-  // Muda só o grupo do serviço (usado ao arrastar o bloco para outro grupo no painel).
+  // Arrastar no painel: põe o serviço no grupo (null = sem grupo), antes de "beforeId" ou no fim.
   api.post('/targets/:id/group', (req, res) => {
     const t = getOr404(req.params.id);
     const groupId = parseGroupId(req.body?.groupId);
-    if (groupId !== (t.group_id ?? null)) {
-      store.updateTarget(t.id, { group_id: groupId }, nowIso());
-      monitor.notify(t.id, 'grupos');
+    let beforeId = req.body?.beforeId ? Number(req.body.beforeId) : null;
+    if (beforeId === t.id) beforeId = null;
+    if (beforeId) {
+      const b = store.getTarget(beforeId);
+      if (!b || (b.group_id ?? null) !== groupId) beforeId = null; // referência inválida: vai para o fim
     }
+    store.moveTarget(t.id, groupId, beforeId, nowIso());
+    monitor.notify(t.id, 'grupos');
     res.json(serialize(store.getTarget(t.id)));
   });
 

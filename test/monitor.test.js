@@ -740,3 +740,55 @@ test('grupos: arrastar bloco muda só o grupo do serviço', async () => {
     server.close();
   }
 });
+
+test('ordem: arrastar define a posição dentro do grupo; novos entram no fim', async () => {
+  const env = setup();
+  const { server, req } = await listen(env.app);
+  try {
+    const g = (await req('POST', '/api/groups', { name: 'Rede' })).body;
+    const mk = async (name, ip) => (await req('POST', '/api/targets', { name, address: ip, groupId: g.id })).body;
+    const a = await mk('Zeta', '10.0.1.1');
+    const b = await mk('Alfa', '10.0.1.2');
+    const c = await mk('Beta', '10.0.1.3');
+    const order = async () => (await req('GET', '/api/targets')).body.targets
+      .filter((t) => t.groupId === g.id).sort((x, y) => x.position - y.position || x.name.localeCompare(y.name)).map((t) => t.name);
+    assert.deepEqual(await order(), ['Zeta', 'Alfa', 'Beta']); // ordem de cadastro, não alfabética
+
+    await req('POST', `/api/targets/${c.id}/group`, { groupId: g.id, beforeId: a.id }); // Beta para o começo
+    assert.deepEqual(await order(), ['Beta', 'Zeta', 'Alfa']);
+    await req('POST', `/api/targets/${c.id}/group`, { groupId: g.id, beforeId: null }); // Beta para o fim
+    assert.deepEqual(await order(), ['Zeta', 'Alfa', 'Beta']);
+
+    // Vindo de outro grupo, entra no lugar indicado
+    const d = (await req('POST', '/api/targets', { name: 'Gama', address: '10.0.1.4' })).body;
+    await req('POST', `/api/targets/${d.id}/group`, { groupId: g.id, beforeId: b.id });
+    assert.deepEqual(await order(), ['Zeta', 'Gama', 'Alfa', 'Beta']);
+    // beforeId de outro grupo é ignorado (vai para o fim)
+    const e = (await req('POST', '/api/targets', { name: 'Delta', address: '10.0.1.5' })).body;
+    await req('POST', `/api/targets/${d.id}/group`, { groupId: g.id, beforeId: e.id });
+    assert.deepEqual(await order(), ['Zeta', 'Alfa', 'Beta', 'Gama']);
+  } finally {
+    env.monitor.stop();
+    server.close();
+  }
+});
+
+test('ordem: banco antigo ganha a coluna de posição em ordem alfabética', () => {
+  const file = path.join(os.tmpdir(), `monitor-pos-${process.pid}-${Date.now()}.db`);
+  const { DatabaseSync } = require('node:sqlite');
+  const old = new DatabaseSync(file);
+  old.exec(`CREATE TABLE targets (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, address TEXT NOT NULL COLLATE NOCASE UNIQUE,
+    type TEXT, paused INTEGER NOT NULL DEFAULT 0, status TEXT NOT NULL DEFAULT 'sem_dados', confirmed_state TEXT,
+    consecutive_failures INTEGER NOT NULL DEFAULT 0, status_changed_at TEXT, down_since TEXT, last_check_at TEXT, last_check_ok INTEGER,
+    last_check_error TEXT, last_latency_ms REAL, last_success_at TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
+    INSERT INTO targets (name, address, created_at, updated_at) VALUES ('Zeta', '10.0.0.1', 'x', 'x'), ('Alfa', '10.0.0.2', 'x', 'x');`);
+  old.close();
+  const store = openDb(file);
+  try {
+    assert.deepEqual(store.listTargets().map((t) => t.name), ['Alfa', 'Zeta']);
+    assert.equal(store.listTargets()[0].check_type, 'ping');
+  } finally {
+    store.close();
+    for (const ext of ['', '-wal', '-shm']) fs.rmSync(file + ext, { force: true });
+  }
+});

@@ -433,3 +433,7 @@ body.dragging-block .group.drop-target { outline-color: var(--primary); backgrou
 body.dragging-block .group.drop-target .group-name { color: var(--primary); }
 body.dragging-block .group-empty { padding: 18px; border: 2px dashed var(--border); border-radius: var(--radius); text-align: center; }
 body.dragging-block .group.drop-target .group-empty { border-color: var(--primary); color: var(--primary); }
+.table-title { font-size: .95rem; padding: 12px 12px 4px; margin: 0; }
+.report-table .group-cell { text-transform: none; letter-spacing: 0; font-size: .9rem; }
+.report-table .group-cell .linkish { font-weight: 700; }
+@media print { #groupCompare .linkish { color: inherit; text-decoration: none; } }

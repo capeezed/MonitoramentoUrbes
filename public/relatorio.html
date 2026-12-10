@@ -29,6 +29,12 @@
           <option value="custom">Personalizado</option>
         </select>
       </label>
+      <label class="field">
+        <span>Grupo</span>
+        <select name="group" id="groupFilter">
+          <option value="">Geral (todos os grupos)</option>
+        </select>
+      </label>
       <label class="field custom-range">
         <span>De</span>
         <input type="date" name="from" id="fromDate">
@@ -48,7 +54,26 @@
 
     <section class="report-summary" id="reportSummary" aria-label="Resumo do período"></section>
 
+    <section class="card report-table-wrap" id="groupCompare" hidden>
+      <h2 class="table-title">Comparativo por grupo</h2>
+      <table class="report-table">
+        <thead>
+          <tr>
+            <th scope="col">Grupo</th>
+            <th scope="col" class="num">Serviços</th>
+            <th scope="col" class="num">Disponibilidade</th>
+            <th scope="col" class="num">Quedas</th>
+            <th scope="col" class="num">Tempo fora</th>
+            <th scope="col" class="num">Maior queda</th>
+            <th scope="col">Menor disponibilidade</th>
+          </tr>
+        </thead>
+        <tbody id="groupCompareBody"></tbody>
+      </table>
+    </section>
+
     <section class="card report-table-wrap">
+      <h2 class="table-title" id="detailTitle">Serviços</h2>
       <table class="report-table" id="reportTable">
         <thead>
           <tr>
