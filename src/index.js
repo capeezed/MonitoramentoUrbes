@@ -6,6 +6,19 @@ const { Monitor } = require('./monitor');
 const { createApp } = require('./server');
 const { buildAllowList } = require('./validation');
 
+// Data e hora em cada linha do log (para saber quando algo aconteceu).
+for (const level of ['log', 'warn', 'error']) {
+  const orig = console[level].bind(console);
+  console[level] = (...args) => orig(new Date().toLocaleString('pt-BR'), ...args);
+}
+process.on('uncaughtException', (err) => {
+  console.error('[monitor-ping] erro inesperado, encerrando:', err && err.stack ? err.stack : err);
+  process.exit(1);
+});
+process.on('unhandledRejection', (err) => {
+  console.error('[monitor-ping] promessa rejeitada sem tratamento:', err && err.stack ? err.stack : err);
+});
+
 const config = loadConfig();
 const allowList = buildAllowList(config.allowedNetworks);
 const store = openDb(config.dbPath);

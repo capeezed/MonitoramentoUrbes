@@ -32,7 +32,12 @@ if ($AdminToken) {
 } else {
   Write-Warning "Sem -AdminToken: o painel fica aberto, sem tela de login."
 }
+# Se o Node cair por qualquer motivo, registra no log e sobe de novo em 10 s.
+$lines += ":inicio"
 $lines += "`"$node`" src\index.js >> `"$dataDir\monitor.log`" 2>&1"
+$lines += "echo %date% %time% [monitor-ping] processo encerrou (codigo %errorlevel%), reiniciando em 10 s >> `"$dataDir\monitor.log`""
+$lines += "ping -n 11 127.0.0.1 > nul"
+$lines += "goto inicio"
 Set-Content -Path $startCmd -Value $lines -Encoding ASCII
 
 $action = New-ScheduledTaskAction -Execute "cmd.exe" -Argument "/c `"$startCmd`"" -WorkingDirectory $appDir
