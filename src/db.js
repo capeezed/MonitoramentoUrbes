@@ -45,6 +45,18 @@ CREATE TABLE IF NOT EXISTS checks (
 );
 CREATE INDEX IF NOT EXISTS idx_checks_target_at ON checks(target_id, at DESC);
 CREATE INDEX IF NOT EXISTS idx_checks_at ON checks(at DESC);
+-- Grupos criados pelos usuários para organizar os blocos do painel
+CREATE TABLE IF NOT EXISTS groups (
+  id         INTEGER PRIMARY KEY AUTOINCREMENT,
+  name       TEXT NOT NULL COLLATE NOCASE UNIQUE,
+  position   INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL
+);
+-- Configurações alteradas pelo painel (ex.: alertas), em JSON
+CREATE TABLE IF NOT EXISTS settings (
+  key   TEXT PRIMARY KEY,
+  value TEXT NOT NULL
+);
 `;
 
 function openDb(dbPath) {
@@ -62,10 +74,13 @@ function migrate(db) {
   if (!cols.includes('check_type')) {
     db.exec("ALTER TABLE targets ADD COLUMN check_type TEXT NOT NULL DEFAULT 'ping'");
   }
+  if (!cols.includes('group_id')) {
+    db.exec('ALTER TABLE targets ADD COLUMN group_id INTEGER REFERENCES groups(id)');
+  }
 }
 
 const UPDATABLE = new Set([
-  'name', 'address', 'check_type', 'type', 'paused', 'status', 'confirmed_state', 'consecutive_failures',
+  'name', 'address', 'check_type', 'group_id', 'type', 'paused', 'status', 'confirmed_state', 'consecutive_failures',
   'status_changed_at', 'down_since', 'last_check_at', 'last_check_ok', 'last_check_error',
   'last_latency_ms', 'last_success_at',
 ]);
@@ -86,11 +101,11 @@ class Store {
   findByAddress(address) {
     return this.db.prepare('SELECT * FROM targets WHERE address = ?').get(address);
   }
-  insertTarget({ name, address, type, checkType = 'ping' }, now) {
+  insertTarget({ name, address, type, checkType = 'ping', groupId = null }, now) {
     const r = this.db
-      .prepare(`INSERT INTO targets (name, address, type, check_type, status, created_at, updated_at)
-                VALUES (?, ?, ?, ?, 'sem_dados', ?, ?)`)
-      .run(name, address, type || null, checkType, now, now);
+      .prepare(`INSERT INTO targets (name, address, type, check_type, group_id, status, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, 'sem_dados', ?, ?)`)
+      .run(name, address, type || null, checkType, groupId ?? null, now, now);
     return Number(r.lastInsertRowid);
   }
   updateTarget(id, fields, now) {
@@ -162,6 +177,88 @@ class Store {
   pruneChecks(beforeIso) {
     return Number(this.db.prepare('DELETE FROM checks WHERE at < ?').run(beforeIso).changes);
   }
+  // ---------- Grupos ----------
+  listGroups() {
+    return this.db.prepare('SELECT * FROM groups ORDER BY position, id').all();
+  }
+  getGroup(id) {
+    return this.db.prepare('SELECT * FROM groups WHERE id = ?').get(id);
+  }
+  findGroupByName(name) {
+    return this.db.prepare('SELECT * FROM groups WHERE name = ?').get(name);
+  }
+  insertGroup(name, now) {
+    const { next } = this.db.prepare('SELECT COALESCE(MAX(position), 0) + 1 AS next FROM groups').get();
+    const r = this.db.prepare('INSERT INTO groups (name, position, created_at) VALUES (?, ?, ?)').run(name, next, now);
+    return Number(r.lastInsertRowid);
+  }
+  renameGroup(id, name) {
+    this.db.prepare('UPDATE groups SET name = ? WHERE id = ?').run(name, id);
+  }
+  /** Troca a posição do grupo com o vizinho de cima (-1) ou de baixo (+1). */
+  moveGroup(id, direction) {
+    const list = this.listGroups();
+    const i = list.findIndex((g) => g.id === id);
+    const j = i + (direction < 0 ? -1 : 1);
+    if (i < 0 || j < 0 || j >= list.length) return;
+    [list[i], list[j]] = [list[j], list[i]];
+    const upd = this.db.prepare('UPDATE groups SET position = ? WHERE id = ?');
+    this.tx(() => list.forEach((g, pos) => upd.run(pos + 1, g.id)));
+  }
+  /** Define quais equipamentos ficam no grupo: os da lista entram, os que saíram ficam "Sem grupo". */
+  setGroupMembers(id, targetIds, now) {
+    const ids = new Set(targetIds);
+    this.tx(() => {
+      for (const t of this.listTargets()) {
+        const inGroup = t.group_id === id;
+        if (ids.has(t.id) && !inGroup) this.updateTarget(t.id, { group_id: id }, now);
+        else if (!ids.has(t.id) && inGroup) this.updateTarget(t.id, { group_id: null }, now);
+      }
+    });
+  }
+  /** Exclui o grupo; os equipamentos dele ficam "Sem grupo". */
+  deleteGroup(id) {
+    this.tx(() => {
+      this.db.prepare('UPDATE targets SET group_id = NULL WHERE group_id = ?').run(id);
+      this.db.prepare('DELETE FROM groups WHERE id = ?').run(id);
+    });
+  }
+
+  // ---------- Configurações ----------
+  getSetting(key, fallback = null) {
+    const row = this.db.prepare('SELECT value FROM settings WHERE key = ?').get(key);
+    if (!row) return fallback;
+    try { return JSON.parse(row.value); } catch { return fallback; }
+  }
+  setSetting(key, value) {
+    this.db.prepare('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value')
+      .run(key, JSON.stringify(value));
+  }
+
+  // ---------- Relatório ----------
+  /** Eventos de um alvo até "toIso", em ordem de tempo (para calcular quedas e pausas). */
+  listEventsUntil(targetId, toIso) {
+    return this.db
+      .prepare('SELECT type, at, detail FROM events WHERE target_id = ? AND at < ? ORDER BY at, id')
+      .all(targetId, toIso);
+  }
+  /** Testes por alvo no período: total, OK e latência média dos OK. */
+  checkStats(fromIso, toIso) {
+    return this.db
+      .prepare(`SELECT target_id, COUNT(*) AS tests, SUM(ok) AS ok_tests,
+                       AVG(CASE WHEN ok = 1 THEN latency_ms END) AS avg_latency
+                FROM checks WHERE at >= ? AND at < ? GROUP BY target_id`)
+      .all(fromIso, toIso);
+  }
+  oldestCheckAt() {
+    const row = this.db.prepare('SELECT MIN(at) AS at FROM checks').get();
+    return row ? row.at : null;
+  }
+  latestCheckAt() {
+    const row = this.db.prepare('SELECT MAX(at) AS at FROM checks').get();
+    return row ? row.at : null;
+  }
+
   /** Executa fn dentro de uma transação. */
   tx(fn) {
     this.db.exec('BEGIN');

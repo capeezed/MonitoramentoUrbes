@@ -117,6 +117,57 @@ Ações no detalhe de cada equipamento:
 - **Pausar / Reativar**: o equipamento pausado aparece como **Pausado**, sai da rotina de ping e mantém o histórico. Ao reativar, recebe um teste novo.
 - **Histórico**: filtra o histórico de mudanças desse equipamento.
 
+### Grupos
+
+Botão **Grupos**, no topo do painel:
+
+- **Criar grupo:** digite o nome (ex.: Links, Servidores, PABX, Sistemas) e clique em **Criar grupo**. A lista de serviços já abre para você marcar quem fica no grupo.
+- **Serviços:** marque os serviços do grupo e clique em **Salvar serviços do grupo**. Cada serviço fica em um grupo só; marcar aqui tira ele do grupo anterior.
+- **Renomear:** edite o nome e tecle Enter.
+- **Ordem:** as setas ↑ ↓ mudam a ordem dos grupos no painel.
+- **Excluir:** os serviços do grupo ficam em "Sem grupo"; nada é apagado.
+
+**Arrastar e soltar:** no painel, arraste um bloco até outro grupo (ou até "Sem grupo") e solte. O grupo de destino fica destacado e o bloco entra nele com animação.
+- Com o mouse, basta segurar e arrastar; um clique simples continua abrindo o detalhe.
+- No celular, segure o bloco por meio segundo antes de arrastar.
+- Para cancelar, tecle **Esc** ou solte fora de um grupo.
+- Perto da borda da tela, a página rola sozinha. Durante o arraste, aparecem também os grupos vazios e o "Sem grupo".
+
+Também dá para escolher o grupo ao adicionar ou editar um serviço. No painel, cada grupo mostra quantos serviços tem e quantos estão sem resposta, e fica com o nome em vermelho quando algum caiu. Clique no nome do grupo para recolher ou mostrar os blocos (o navegador lembra). Sem nenhum grupo criado, o painel fica como antes.
+
+### Alertas (Telegram, Teams ou webhook)
+
+Botão **Alertas**, no topo do painel. O monitor manda mensagem quando um serviço fica **Sem resposta** e, se marcado, quando ele volta (com o tempo que ficou fora). Preencha um ou mais canais:
+
+- **Telegram:** crie um bot com o @BotFather, adicione o bot ao grupo da equipe e informe o token e o Chat ID do grupo (número negativo, ex.: `-1001234567890`).
+- **Microsoft Teams:** no canal, `⋯ › Workflows › "Postar em um canal quando uma solicitação de webhook for recebida"`, e cole a URL gerada.
+- **Webhook genérico:** Slack, Google Chat, Discord, Mattermost ou outro sistema. Recebe um POST em JSON com `text` (e `content`, `event`, `service`).
+
+Regras:
+
+- **Só alertar se continuar sem resposta por N min:** evita alerta de serviço que oscila e volta logo. Se voltar antes, não sai mensagem nenhuma.
+- **Avisar quando o monitor iniciar:** manda uma mensagem quando o monitor sobe, com o horário do último teste antes de parar. Assim dá para saber que ele caiu e por quanto tempo.
+
+Use **Enviar teste** para conferir. O resultado do último envio aparece na própria janela, e falhas também vão para `data\monitor.log`. Por segurança, o painel nunca mostra de volta o token nem as URLs salvas: para trocar, cole um novo valor; para manter, deixe o campo em branco.
+
+A VM precisa conseguir acessar `api.telegram.org` (Telegram) ou o endereço do Workflow (Teams) pela internet.
+
+### Relatório de disponibilidade
+
+Botão **Relatório**, no topo do painel. Escolha o período (este mês, mês passado, últimos 7 ou 30 dias, ou datas personalizadas). Para cada serviço, agrupado pelos grupos do painel, o relatório mostra:
+
+- **Disponibilidade:** tempo no ar ÷ tempo monitorado. Não conta o tempo pausado nem o anterior ao cadastro.
+- **Quedas, tempo fora e maior queda:** uma queda vai de **Sem resposta** confirmado até o serviço voltar.
+- **Latência média e testes (falhas):** só existem para os dias guardados (`CHECK_RETENTION_DAYS`, padrão 30).
+
+Disponibilidade e quedas vêm dos eventos, que ficam guardados para sempre, então dá para tirar relatório de meses anteriores. **Exportar planilha (CSV)** gera um arquivo que abre direto no Excel em português. **Imprimir / PDF** usa a impressão do navegador.
+
+### Aviso quando o monitor sai do ar
+
+- **No painel:** se o painel perder contato com o servidor, aparece uma faixa vermelha no topo ("Sem contato com o servidor do monitor desde HH:MM") e os blocos ficam esmaecidos. A faixa some sozinha quando o servidor volta.
+- **Ao reiniciar:** com a opção **Avisar quando o monitor iniciar**, chega uma mensagem pelos canais de alerta.
+- **Vigia externo (recomendado):** se a VM inteira cair, ela não consegue avisar ninguém. O script `deploy\vigia-monitor.ps1` roda em **outro computador** Windows, confere o monitor a cada 2 minutos e alerta pelo Telegram, Teams ou webhook quando ele para (e quando volta). Ele também acusa quando o monitor está no ar mas os testes pararam de rodar. Veja como instalar em [Vigia externo](#vigia-externo-outro-computador).
+
 ### Tipos de verificação
 
 Cada cadastro escolhe como será testado:
@@ -248,6 +299,24 @@ Start-ScheduledTask -TaskName MonitorPing
 
 O log fica em `data\monitor.log`. Libere a porta no firewall apenas para a rede da TI. O script mostra o comando `New-NetFirewallRule` sugerido.
 
+### Vigia externo (outro computador)
+
+Em um computador Windows que fique ligado (não a VM do monitor), copie `deploy\vigia-monitor.ps1` e rode em um PowerShell **como Administrador**:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\vigia-monitor.ps1 -Instalar -Url http://172.16.8.18:3001/api/health -TelegramToken "TOKEN-DO-BOT" -TelegramChatId "-1001234567890"
+```
+
+No lugar do Telegram, ou junto com ele, use `-TeamsUrl "..."` e/ou `-WebhookUrl "..."`. Opcionais: `-Falhas 2` (verificações seguidas com erro antes de alertar) e `-IntervaloMinutos 2`.
+
+O script cria a tarefa agendada **VigiaMonitor** (conta SYSTEM) e guarda a configuração em `C:\ProgramData\VigiaMonitor`, pasta que só administradores leem. Para testar o envio:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File "$env:ProgramData\VigiaMonitor\vigia-monitor.ps1" -Testar
+```
+
+O log fica em `C:\ProgramData\VigiaMonitor\vigia.log`. Para remover: `Unregister-ScheduledTask -TaskName VigiaMonitor -Confirm:$false`.
+
 ### Proxy reverso (opcional)
 
 Se a VM já publica o HelpDesk por um proxy reverso, você pode publicar o painel por ele, em um caminho ou nome próprio. Nesse caso, mantenha o monitor local com `HOST=127.0.0.1`. Não altere as regras existentes do HelpDesk.
@@ -265,9 +334,9 @@ Para o tempo real funcionar através do proxy, a rota `/api/stream` não pode te
 
 ## Limitações e próximos passos
 
-- Se a VM parar, o painel e as verificações também param. Para detectar a queda da própria VM, é preciso um monitor fora dela.
-- O ping mede a resposta do host, não da aplicação. Para o HelpDesk, o próximo incremento natural é checar a URL por HTTP(S).
-- Também pode vir em seguida o envio de e-mail nas mudanças de estado.
+- Se a VM parar, o painel e as verificações também param. Use o [vigia externo](#vigia-externo-outro-computador) em outro computador para ser avisado.
+- O tempo em que o próprio monitor ficou parado não aparece como queda dos serviços no relatório.
+- Alertas por e-mail ainda não existem (só Telegram, Teams e webhook).
 
 ## Estrutura
 
@@ -276,9 +345,12 @@ src/index.js       inicialização (config, banco, agendador, HTTP)
 src/monitor.js     regras de status e agendador de pings
 src/pinger.js      execução do ping do sistema operacional
 src/validation.js  validação de endereço e redes autorizadas
+src/checks.js      verificações por porta TCP e URL HTTP(S)
+src/alerts.js      alertas (Telegram, Teams, webhook)
+src/report.js      cálculo de disponibilidade do relatório
 src/server.js      API e arquivos do painel
 src/db.js          esquema e acesso ao SQLite
 public/            painel web (HTML, CSS, JS sem dependências)
-deploy/            unidade systemd e script de tarefa agendada no Windows
+deploy/            unidade systemd, tarefa agendada no Windows e vigia externo
 test/              testes automatizados (node --test)
 ```

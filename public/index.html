@@ -16,10 +16,15 @@
       <span class="live off" id="live">Conectando…</span>
       <span class="updated" id="updated" aria-live="polite"></span>
       <button type="button" class="btn ghost" id="refreshBtn" title="Atualizar agora">Atualizar</button>
+      <a class="btn ghost" href="relatorio.html">Relatório</a>
+      <button type="button" class="btn ghost" id="groupsBtn">Grupos</button>
+      <button type="button" class="btn ghost" id="alertsBtn" hidden>Alertas</button>
       <button type="button" class="btn primary" id="addBtn">Adicionar equipamento</button>
       <button type="button" class="btn ghost" id="logoutBtn" hidden>Sair</button>
     </div>
   </header>
+
+  <div class="conn-lost" id="connLost" role="alert" hidden></div>
 
   <main>
     <section class="summary" id="summary" aria-label="Filtrar por status"></section>
@@ -27,7 +32,7 @@
 
     <div class="banner error" id="loadError" hidden></div>
 
-    <section class="blocks" id="blocks" aria-label="Serviços monitorados"></section>
+    <div class="groups" id="groups" aria-label="Serviços monitorados"></div>
     <p class="empty card" id="empty" hidden>Nenhum equipamento cadastrado. Use <strong>Adicionar equipamento</strong> para começar.</p>
   </main>
 
@@ -62,6 +67,12 @@
           <small class="field-error" data-for="port"></small>
         </label>
       </div>
+      <label class="field">
+        <span>Grupo <em>(opcional)</em></span>
+        <select name="groupId" id="groupSelect"><option value="">Sem grupo</option></select>
+        <small class="hint">Crie e organize grupos no botão <strong>Grupos</strong>, no topo do painel.</small>
+        <small class="field-error" data-for="groupId"></small>
+      </label>
       <label class="field">
         <span>Tipo <em>(opcional)</em></span>
         <select name="type">
@@ -115,6 +126,91 @@
         <ol class="events" id="dEvents"></ol>
       </div>
     </div>
+  </dialog>
+
+  <dialog id="groupsDialog" class="wide" aria-labelledby="groupsTitle">
+    <div class="dlg">
+      <h2 id="groupsTitle">Grupos</h2>
+      <p class="hint">Os grupos organizam os blocos do painel (ex.: Links, Servidores, PABX, Sistemas). Use as setas para mudar a ordem e <strong>Serviços</strong> para escolher quem fica em cada grupo.</p>
+      <div class="banner error" id="groupsError" hidden></div>
+      <ul class="group-list" id="groupList"></ul>
+      <p class="empty" id="groupsEmpty" hidden>Nenhum grupo criado ainda.</p>
+      <form class="group-add" id="groupAddForm" novalidate>
+        <input name="name" maxlength="60" placeholder="Nome do novo grupo" autocomplete="off" aria-label="Nome do novo grupo">
+        <button type="submit" class="btn primary">Criar grupo</button>
+      </form>
+      <div class="dialog-actions">
+        <button type="button" class="btn ghost" id="groupsClose">Fechar</button>
+      </div>
+    </div>
+  </dialog>
+
+  <dialog id="alertsDialog" class="wide" aria-labelledby="alertsTitle">
+    <form id="alertsForm" novalidate>
+      <h2 id="alertsTitle">Alertas</h2>
+      <p class="hint">Quando um serviço fica <strong>Sem resposta</strong> (e quando volta), o monitor manda uma mensagem para os canais preenchidos abaixo. Pode usar um ou mais.</p>
+      <div class="banner error" id="alertsError" hidden></div>
+
+      <fieldset class="channel">
+        <legend>Telegram <span class="chan-status" id="stTelegram"></span></legend>
+        <div class="field-row">
+          <label class="field grow">
+            <span>Token do bot</span>
+            <input name="telegramToken" type="password" autocomplete="off" spellcheck="false">
+            <small class="field-error" data-for="telegramToken"></small>
+          </label>
+          <label class="field grow">
+            <span>Chat ID</span>
+            <input name="telegramChatId" autocomplete="off" spellcheck="false" placeholder="-1001234567890">
+            <small class="field-error" data-for="telegramChatId"></small>
+          </label>
+        </div>
+        <small class="hint">Crie um bot com o <strong>@BotFather</strong>, adicione-o ao grupo da equipe e informe o ID do grupo.</small>
+        <button type="button" class="btn small ghost remove-chan" data-chan="telegram">Remover Telegram</button>
+      </fieldset>
+
+      <fieldset class="channel">
+        <legend>Microsoft Teams <span class="chan-status" id="stTeams"></span></legend>
+        <label class="field">
+          <span>URL do Workflow</span>
+          <input name="teamsUrl" type="password" autocomplete="off" spellcheck="false">
+          <small class="field-error" data-for="teamsUrl"></small>
+        </label>
+        <small class="hint">No canal do Teams: <strong>⋯ › Workflows › "Postar em um canal quando uma solicitação de webhook for recebida"</strong> e copie a URL gerada.</small>
+        <button type="button" class="btn small ghost remove-chan" data-chan="teams">Remover Teams</button>
+      </fieldset>
+
+      <fieldset class="channel">
+        <legend>Webhook genérico <span class="chan-status" id="stWebhook"></span></legend>
+        <label class="field">
+          <span>URL</span>
+          <input name="webhookUrl" type="password" autocomplete="off" spellcheck="false">
+          <small class="field-error" data-for="webhookUrl"></small>
+        </label>
+        <small class="hint">Slack, Google Chat, Discord, Mattermost ou outro sistema: recebe um POST em JSON com o campo <code>text</code>.</small>
+        <button type="button" class="btn small ghost remove-chan" data-chan="webhook">Remover webhook</button>
+      </fieldset>
+
+      <fieldset class="channel">
+        <legend>Regras</legend>
+        <label class="field inline">
+          <span>Só alertar se continuar sem resposta por</span>
+          <input name="delayMinutes" type="number" min="0" max="120" step="1" inputmode="numeric"> <span>min</span>
+          <small class="field-error" data-for="delayMinutes"></small>
+        </label>
+        <small class="hint">0 = alerta assim que a queda é confirmada. Use alguns minutos para não receber alerta de serviço que oscila e volta logo.</small>
+        <label class="check"><input type="checkbox" name="notifyRecovery"><span>Avisar quando o serviço voltar</span></label>
+        <label class="check"><input type="checkbox" name="notifyStart"><span>Avisar quando o monitor iniciar (ex.: depois de uma queda da VM)</span></label>
+      </fieldset>
+
+      <p class="last-send" id="lastSend" hidden></p>
+      <div class="dialog-actions">
+        <button type="button" class="btn ghost" id="alertsTest">Enviar teste</button>
+        <span class="spacer"></span>
+        <button type="button" class="btn ghost" id="alertsCancel">Fechar</button>
+        <button type="submit" class="btn primary" id="alertsSave">Salvar</button>
+      </div>
+    </form>
   </dialog>
 
   <script src="charts.js"></script>

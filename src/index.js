@@ -5,6 +5,7 @@ const { runCheck } = require('./checks');
 const { Monitor } = require('./monitor');
 const { createApp } = require('./server');
 const { buildAllowList } = require('./validation');
+const { Alerter } = require('./alerts');
 
 // Data e hora em cada linha do log (para saber quando algo aconteceu).
 for (const level of ['log', 'warn', 'error']) {
@@ -32,8 +33,12 @@ const monitor = new Monitor({
   checkRetentionDays: config.checkRetentionDays,
 });
 
-const app = createApp({ store, monitor, config, allowList });
+const alerter = new Alerter({ store, monitor });
+const app = createApp({ store, monitor, config, allowList, alerter });
+const lastCheckBeforeStart = store.latestCheckAt(); // para dizer no alerta desde quando o monitor estava parado
+alerter.start();
 monitor.start();
+alerter.notifyStart(lastCheckBeforeStart).catch((e) => console.error('[alertas] erro ao avisar início:', e));
 
 const server = app.listen(config.port, config.host, () => {
   console.log(`[monitor-ping] painel em http://${config.host}:${config.port}  (banco: ${config.dbPath})`);
@@ -50,6 +55,7 @@ server.on('error', (err) => {
 function shutdown(sig) {
   console.log(`[monitor-ping] encerrando (${sig})`);
   monitor.stop();
+  alerter.stop();
   server.close(() => {
     store.close();
     process.exit(0);

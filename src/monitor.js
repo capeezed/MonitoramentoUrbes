@@ -174,6 +174,8 @@ class Monitor extends EventEmitter {
       for (const ev of events) this.store.addEvent(target.id, ev.type, nowIso, target.address, ev.detail);
     });
     for (const ev of events) this.log.info?.(`[monitor] ${target.name} (${target.address}): ${ev.type} - ${ev.detail}`);
+    // Mudança de status confirmada (usado pelos alertas). target = estado anterior (tem down_since).
+    for (const ev of events) this.emit('status', { target, type: ev.type, detail: ev.detail, at: nowIso });
     this.notify(target.id, events.length ? 'status' : 'check');
   }
 

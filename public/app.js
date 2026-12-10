@@ -23,6 +23,8 @@
 
   let config = { refreshMs: 30000, loginEnabled: false, failThreshold: 3 };
   let targets = [];
+  let groups = [];
+  let connLostSince = null;
   let sparkData = { series: {} };
   let editingId = null;
   let detailId = null;
@@ -69,7 +71,14 @@
   async function api(method, url, body) {
     const headers = { Accept: 'application/json' };
     if (body) headers['Content-Type'] = 'application/json';
-    const res = await fetch(url, { method, headers, body: body ? JSON.stringify(body) : undefined, credentials: 'same-origin' });
+    let res;
+    try {
+      res = await fetch(url, { method, headers, body: body ? JSON.stringify(body) : undefined, credentials: 'same-origin' });
+    } catch {
+      const err = new Error('sem contato com o servidor');
+      err.network = true;
+      throw err;
+    }
     let data = null;
     try { data = await res.json(); } catch { /* sem corpo */ }
     if (res.status === 401 && data && data.loginRequired) {
@@ -94,24 +103,53 @@
   async function refresh() {
     clearTimeout(refreshTimer);
     try {
-      const [{ targets: list }, spark] = await Promise.all([
+      const [{ targets: list }, spark, { groups: gl }] = await Promise.all([
         api('GET', '/api/targets'),
         api('GET', `/api/latency?minutes=${SPARK_MINUTES}`),
+        api('GET', '/api/groups'),
       ]);
       targets = list;
+      groups = gl;
+      setConnection(true);
       sparkData = spark;
       renderBlocks();
       renderSummary();
       if (detailId !== null) refreshDetail({ live: true });
+      if (groupsDialog.open) renderGroupList();
       $('loadError').hidden = true;
       $('updated').textContent = `Atualizado às ${fmtTime.format(new Date())}`;
     } catch (e) {
       if (e.cancelled) return;
-      $('loadError').hidden = false;
-      $('loadError').textContent = `Não foi possível atualizar o painel: ${e.message}. Nova tentativa em ${Math.round(config.refreshMs / 1000)} s.`;
+      if (e.network) {
+        setConnection(false);
+      } else {
+        $('loadError').hidden = false;
+        $('loadError').textContent = `Não foi possível atualizar o painel: ${e.message}. Nova tentativa em ${Math.round(config.refreshMs / 1000)} s.`;
+      }
     } finally {
-      refreshTimer = setTimeout(refresh, config.refreshMs);
+      // Sem contato com o servidor: tenta de novo mais rápido para avisar assim que ele voltar.
+      refreshTimer = setTimeout(refresh, connLostSince ? Math.min(config.refreshMs, 10_000) : config.refreshMs);
     }
+  }
+
+  /** Aviso bem visível quando o painel perde contato com o servidor do monitor. */
+  function setConnection(ok) {
+    const banner = $('connLost');
+    if (ok) {
+      if (connLostSince) {
+        connLostSince = null;
+        banner.hidden = true;
+        document.body.classList.remove('disconnected');
+      }
+      return;
+    }
+    if (!connLostSince) connLostSince = new Date();
+    banner.replaceChildren(
+      el('strong', {}, '⚠ Sem contato com o servidor do monitor'),
+      ` desde ${fmtTime.format(connLostSince)}. O monitor pode estar parado ou a rede da VM caiu; as informações abaixo podem estar desatualizadas. Tentando reconectar…`,
+    );
+    banner.hidden = false;
+    document.body.classList.add('disconnected');
   }
 
   /** Atualiza alguns segundos após cadastro/edição/reativação para mostrar o primeiro teste. */
@@ -144,32 +182,346 @@
       || a.name.localeCompare(b.name, 'pt-BR'));
   }
 
-  // ---------- Blocos ----------
+  // ---------- Blocos (agrupados) ----------
   // Os blocos são atualizados no lugar (o elemento <button> de cada serviço é mantido),
   // para que um clique não se perca quando o tempo real redesenha o painel.
   const blockEls = new Map();
-  function renderBlocks() {
-    const grid = $('blocks');
-    const list = sortedTargets().filter((t) => !statusFilter || t.status === statusFilter);
-    const alive = new Set(list.map((t) => t.id));
-    for (const [id, node] of blockEls) {
-      if (!alive.has(id)) { node.remove(); blockEls.delete(id); }
+  const sectionEls = new Map(); // 'g<id>' | 'none' -> { section, head, title, counts, grid, empty }
+  const collapsed = new Set((() => { try { return JSON.parse(store('collapsedGroups') || '[]'); } catch { return []; } })());
+  const groupKey = (id) => (id ? `g${id}` : 'none');
+
+  function toggleGroup(key) {
+    if (collapsed.has(key)) collapsed.delete(key);
+    else collapsed.add(key);
+    store('collapsedGroups', JSON.stringify([...collapsed]));
+    renderBlocks();
+  }
+
+  function sectionFor(key) {
+    let entry = sectionEls.get(key);
+    if (entry) return entry;
+    const title = el('span', { class: 'group-name' });
+    const counts = el('span', { class: 'group-counts' });
+    const head = el('button', { type: 'button', class: 'group-head', onclick: () => toggleGroup(key) },
+      el('span', { class: 'chev', 'aria-hidden': 'true' }), title, counts);
+    const grid = el('div', { class: 'blocks' });
+    const empty = el('p', { class: 'group-empty' }, 'Nenhum serviço neste grupo. Use Grupos › Serviços para adicionar.');
+    const section = el('section', { class: 'group', 'data-key': key }, head, grid, empty);
+    entry = { section, head, title, counts, grid, empty };
+    sectionEls.set(key, entry);
+    return entry;
+  }
+
+  function groupCounts(list) {
+    const n = (st) => list.filter((t) => t.status === st).length;
+    const parts = [el('span', {}, `${list.length} ${list.length === 1 ? 'serviço' : 'serviços'}`)];
+    if (n('sem_resposta')) parts.push(el('span', { class: 'gc down' }, `${n('sem_resposta')} sem resposta`));
+    if (n('sem_dados')) parts.push(el('span', { class: 'gc nodata' }, `${n('sem_dados')} sem dados`));
+    if (n('pausado')) parts.push(el('span', { class: 'gc paused' }, `${n('pausado')} pausado${n('pausado') > 1 ? 's' : ''}`));
+    if (list.length && !n('sem_resposta') && !n('sem_dados') && n('respondendo') === list.length - n('pausado')) {
+      parts.push(el('span', { class: 'gc ok' }, 'todos respondendo'));
     }
-    list.forEach((t, i) => {
-      let block = blockEls.get(t.id);
-      if (!block) {
-        block = el('button', { type: 'button', 'data-id': t.id, onclick: () => openDetail(t.id) });
-        blockEls.set(t.id, block);
-      }
-      const note = statusNote(t);
-      block.className = `block st-${t.status}`;
-      block.setAttribute('aria-label', `${t.name}: ${STATUS_LABEL[t.status]}. Abrir detalhes`);
-      block.replaceChildren(...blockContent(t, note));
-      if (grid.children[i] !== block) grid.insertBefore(block, grid.children[i] || null);
+    return parts;
+  }
+
+  function renderBlocks({ force = false } = {}) {
+    // Durante um arraste, o tempo real espera: redesenhar agora tiraria o bloco do lugar.
+    if (drag && drag.active && !force) { renderPending = true; return; }
+    renderPending = false;
+    const container = $('groups');
+    const known = new Set(groups.map((g) => g.id));
+    const gid = (t) => (t.groupId && known.has(t.groupId) ? t.groupId : null);
+    const hasGroups = groups.length > 0;
+    const sections = [...groups.map((g) => ({ key: groupKey(g.id), id: g.id, name: g.name })), { key: 'none', id: null, name: 'Sem grupo' }];
+    const all = new Map(sections.map((sec) => [sec.key, []]));
+    const shown = new Map(sections.map((sec) => [sec.key, []]));
+    for (const t of sortedTargets()) {
+      const key = groupKey(gid(t));
+      all.get(key).push(t);
+      if (!statusFilter || t.status === statusFilter) shown.get(key).push(t);
+    }
+    // Com filtro, esconde grupos sem nenhum serviço daquele status; sem filtro, mostra grupos vazios (exceto "Sem grupo").
+    // Arrastando: todos os grupos (e "Sem grupo") aparecem para receber o bloco.
+    const visible = sections.filter((sec) => shown.get(sec.key).length > 0 || (!statusFilter && sec.id !== null)
+      || (dropMode && hasGroups));
+
+    const visibleTargets = new Set(visible.flatMap((sec) => shown.get(sec.key).map((t) => t.id)));
+    for (const [id, node] of blockEls) {
+      if (!visibleTargets.has(id)) { node.remove(); blockEls.delete(id); }
+    }
+    const visibleKeys = new Set(visible.map((sec) => sec.key));
+    for (const [key, entry] of sectionEls) {
+      if (!visibleKeys.has(key)) { entry.section.remove(); sectionEls.delete(key); }
+    }
+
+    visible.forEach((sec, si) => {
+      const entry = sectionFor(sec.key);
+      const isCollapsed = hasGroups && collapsed.has(sec.key);
+      entry.head.hidden = !hasGroups; // sem grupos criados, o painel fica como antes (só os blocos)
+      entry.title.textContent = sec.name;
+      entry.counts.replaceChildren(...groupCounts(all.get(sec.key)));
+      entry.head.setAttribute('aria-expanded', String(!isCollapsed));
+      entry.section.classList.toggle('collapsed', isCollapsed);
+      entry.section.classList.toggle('has-down', all.get(sec.key).some((t) => t.status === 'sem_resposta'));
+      entry.empty.hidden = shown.get(sec.key).length > 0 || isCollapsed;
+      entry.empty.textContent = dropMode
+        ? (sec.id === null ? 'Solte aqui para tirar o serviço do grupo' : 'Solte aqui para mover para este grupo')
+        : 'Nenhum serviço neste grupo. Arraste um bloco para cá ou use Grupos › Serviços.';
+      if (container.children[si] !== entry.section) container.insertBefore(entry.section, container.children[si] || null);
+
+      shown.get(sec.key).forEach((t, i) => {
+        let block = blockEls.get(t.id);
+        if (!block) {
+          block = el('button', { type: 'button', 'data-id': t.id, onclick: () => { if (!suppressClick) openDetail(t.id); } });
+          block.addEventListener('pointerdown', (e) => onBlockPointerDown(e, t.id));
+          block.addEventListener('dragstart', (e) => e.preventDefault());
+          block.addEventListener('contextmenu', (e) => { if (drag) e.preventDefault(); }); // toque longo no celular
+          blockEls.set(t.id, block);
+        }
+        const note = statusNote(t);
+        block.className = `block st-${t.status}${groups.length ? ' draggable' : ''}${drag && drag.active && drag.id === t.id ? ' drag-origin' : ''}`;
+        block.setAttribute('aria-label', `${t.name}: ${STATUS_LABEL[t.status]}. Abrir detalhes`);
+        block.replaceChildren(...blockContent(t, note));
+        if (entry.grid.children[i] !== block) entry.grid.insertBefore(block, entry.grid.children[i] || null);
+      });
     });
-    $('empty').hidden = targets.length > 0;
+    $('empty').hidden = targets.length > 0 || groups.length > 0;
     drawSparks();
   }
+
+  // ---------- Arrastar blocos entre grupos ----------
+  // Mouse: arrasta ao mover mais de 6 px com o botão pressionado (clique simples continua abrindo o detalhe).
+  // Toque: segure o bloco por ~0,35 s e arraste. Esc cancela.
+  let drag = null;
+  let renderPending = false;
+  let suppressClick = false;
+  let dropMode = false;
+  const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
+  const DRAG_THRESHOLD = 6;
+  const LONG_PRESS_MS = 350;
+
+  function animate(node, frames, opts) {
+    if (reduceMotion.matches || !node.animate) return Promise.resolve();
+    const anim = node.animate(frames, { fill: 'none', ...opts });
+    // Garante que o arraste termina mesmo se a animação for interrompida (aba em segundo plano, etc.).
+    const limit = new Promise((r) => setTimeout(r, (opts.duration || 300) + 250));
+    return Promise.race([anim.finished.catch(() => {}), limit]);
+  }
+
+  /** Anima os blocos da posição antiga para a nova depois de "mutate" mudar o layout (técnica FLIP). */
+  function flip(mutate) {
+    const before = new Map();
+    for (const [id, n] of blockEls) before.set(id, n.getBoundingClientRect());
+    mutate();
+    if (reduceMotion.matches) return;
+    for (const [id, n] of blockEls) {
+      const b = before.get(id);
+      if (!b || n.classList.contains('drag-origin')) continue;
+      const a = n.getBoundingClientRect();
+      if (!a.width) continue;
+      const dx = b.left - a.left;
+      const dy = b.top - a.top;
+      if (Math.abs(dx) < 1 && Math.abs(dy) < 1) continue;
+      n.animate([{ transform: `translate(${dx}px, ${dy}px)` }, { transform: 'none' }], { duration: 280, easing: 'cubic-bezier(.2, .8, .2, 1)' });
+    }
+  }
+
+  function sectionKeyOfTarget(id) {
+    const t = targets.find((x) => x.id === id);
+    return groupKey(t && t.groupId && groups.some((g) => g.id === t.groupId) ? t.groupId : null);
+  }
+  function groupNameOfKey(key) {
+    if (key === 'none') return 'Sem grupo';
+    const g = groups.find((x) => groupKey(x.id) === key);
+    return g ? g.name : '';
+  }
+
+  function onBlockPointerDown(e, id) {
+    if (e.button !== 0 || !groups.length || drag) return;
+    const state = {
+      id, block: e.currentTarget, pointerId: e.pointerId, touch: e.pointerType === 'touch',
+      startX: e.clientX, startY: e.clientY, x: e.clientX, y: e.clientY, active: false, timer: null, hoverKey: null,
+    };
+    drag = state;
+    if (state.touch) state.timer = setTimeout(() => { if (drag === state && !state.active) beginDrag(state); }, LONG_PRESS_MS);
+    window.addEventListener('pointermove', onDragMove);
+    window.addEventListener('pointerup', onDragEnd);
+    window.addEventListener('pointercancel', onDragCancel);
+    window.addEventListener('keydown', onDragKey);
+  }
+
+  function beginDrag(state) {
+    state.active = true;
+    state.originKey = sectionKeyOfTarget(state.id);
+    const r = state.block.getBoundingClientRect();
+    state.offX = state.x - r.left;
+    state.offY = state.y - r.top;
+    const ghost = state.block.cloneNode(true);
+    ghost.removeAttribute('data-id');
+    ghost.className = `${state.block.className} block-ghost`;
+    ghost.setAttribute('aria-hidden', 'true');
+    Object.assign(ghost.style, { width: `${r.width}px`, height: `${r.height}px`, left: `${r.left}px`, top: `${r.top}px` });
+    state.dest = el('span', { class: 'ghost-dest' });
+    ghost.append(state.dest);
+    document.body.append(ghost);
+    state.ghost = ghost;
+    animate(ghost, [{ transform: 'scale(1) rotate(0deg)' }, { transform: 'scale(1.05) rotate(1.5deg)' }], { duration: 140, easing: 'ease-out', fill: 'forwards' });
+    state.block.classList.add('drag-origin');
+    document.body.classList.add('dragging-block');
+    if (navigator.vibrate && state.touch) navigator.vibrate(15);
+    // Mostra todos os grupos como destino; os blocos se acomodam com animação.
+    dropMode = true;
+    flip(() => renderBlocks({ force: true }));
+    updateHover(state);
+    autoScroll(state);
+  }
+
+  function onDragMove(e) {
+    const state = drag;
+    if (!state || e.pointerId !== state.pointerId) return;
+    state.x = e.clientX;
+    state.y = e.clientY;
+    if (!state.active) {
+      const moved = Math.hypot(state.x - state.startX, state.y - state.startY) > DRAG_THRESHOLD;
+      if (!moved) return;
+      if (state.touch) return endDrag(); // no celular, mexer antes do toque longo é rolar a página
+      beginDrag(state);
+    }
+    state.ghost.style.left = `${state.x - state.offX}px`;
+    state.ghost.style.top = `${state.y - state.offY}px`;
+    updateHover(state);
+  }
+
+  function updateHover(state) {
+    const under = document.elementFromPoint(state.x, state.y);
+    const section = under && under.closest('.group');
+    const key = section ? section.dataset.key : null;
+    state.hoverKey = key;
+    for (const [k, entry] of sectionEls) {
+      entry.section.classList.toggle('drop-target', k === key && k !== state.originKey);
+      entry.section.classList.toggle('drop-origin', k === state.originKey);
+    }
+    const moving = key && key !== state.originKey;
+    state.dest.textContent = moving ? `→ ${groupNameOfKey(key)}` : '';
+    state.dest.hidden = !moving;
+  }
+
+  // Rola a página quando o bloco chega perto da borda de cima ou de baixo.
+  function autoScroll(state) {
+    if (drag !== state || !state.active || state.stopped) return;
+    const edge = 70;
+    let dy = 0;
+    if (state.y < edge) dy = -Math.ceil((edge - state.y) / 4);
+    else if (state.y > window.innerHeight - edge) dy = Math.ceil((state.y - (window.innerHeight - edge)) / 4);
+    if (dy) { window.scrollBy(0, dy); updateHover(state); }
+    requestAnimationFrame(() => autoScroll(state));
+  }
+
+  function onDragEnd(e) {
+    const state = drag;
+    if (!state || e.pointerId !== state.pointerId) return;
+    if (!state.active) return endDrag();
+    // O "click" que vem depois do soltar não deve abrir o detalhe.
+    suppressClick = true;
+    setTimeout(() => { suppressClick = false; }, 50);
+    const key = state.hoverKey;
+    if (key && key !== state.originKey && (key === 'none' || groups.some((g) => groupKey(g.id) === key))) dropInto(state, key);
+    else cancelDrag(state);
+  }
+
+  function onDragCancel(e) {
+    if (drag && e.pointerId === drag.pointerId) { if (drag.active) cancelDrag(drag); else endDrag(); }
+  }
+  function onDragKey(e) {
+    if (e.key === 'Escape' && drag && drag.active) { e.preventDefault(); cancelDrag(drag); }
+  }
+
+  /** Remove os ouvintes; "finish" termina o estado visual. */
+  function endDrag() {
+    const state = drag;
+    if (state) clearTimeout(state.timer);
+    window.removeEventListener('pointermove', onDragMove);
+    window.removeEventListener('pointerup', onDragEnd);
+    window.removeEventListener('pointercancel', onDragCancel);
+    window.removeEventListener('keydown', onDragKey);
+    if (!state || !state.active) drag = null;
+  }
+
+  function finishDrag(state) {
+    if (state.ghost) state.ghost.remove();
+    state.block.classList.remove('drag-origin');
+    document.body.classList.remove('dragging-block');
+    for (const entry of sectionEls.values()) entry.section.classList.remove('drop-target', 'drop-origin');
+    if (drag === state) drag = null;
+    dropMode = false;
+    flip(() => renderBlocks({ force: true })); // esconde de novo os grupos vazios e aplica o que chegou pelo tempo real
+  }
+
+  /** Leva o fantasma (centro a centro) até a posição "rect" com animação. */
+  function flyGhost(state, rect, extra = {}) {
+    const g = state.ghost;
+    const left = parseFloat(g.style.left);
+    const top = parseFloat(g.style.top);
+    const w = parseFloat(g.style.width);
+    const h = parseFloat(g.style.height);
+    const dx = rect.left + rect.width / 2 - (left + w / 2);
+    const dy = rect.top + rect.height / 2 - (top + h / 2);
+    const scale = (rect.width && !extra.scale ? rect.width / w : 1) * (extra.scale || 1);
+    return animate(g, [
+      { transform: 'scale(1.05) rotate(1.5deg)', opacity: 1 },
+      { transform: `translate(${dx}px, ${dy}px) scale(${scale}) rotate(0deg)`, opacity: extra.opacity ?? 1 },
+    ], { duration: 240, easing: 'cubic-bezier(.2, .8, .2, 1)', fill: 'forwards' });
+  }
+
+  async function cancelDrag(state) {
+    endDrag();
+    state.stopped = true; // para o auto-scroll; o bloco segue marcado até o fim da animação
+    if (state.dest) state.dest.hidden = true;
+    await flyGhost(state, state.block.getBoundingClientRect());
+    finishDrag(state);
+  }
+
+  async function dropInto(state, key) {
+    endDrag();
+    state.stopped = true;
+    const t = targets.find((x) => x.id === state.id);
+    const previous = t.groupId;
+    const groupId = key === 'none' ? null : Number(key.slice(1));
+    t.groupId = groupId; // muda já na tela; o servidor confirma em seguida
+    state.block.classList.add('drag-origin');
+    for (const entry of sectionEls.values()) entry.section.classList.remove('drop-target', 'drop-origin');
+    const request = api('POST', `/api/targets/${t.id}/group`, { groupId });
+
+    // Abre espaço no grupo de destino (os outros blocos deslizam) e voa o fantasma até lá.
+    flip(() => renderBlocks({ force: true }));
+    const destSection = sectionEls.get(key);
+    const collapsedDest = destSection && destSection.section.classList.contains('collapsed');
+    const rect = collapsedDest ? destSection.head.getBoundingClientRect() : state.block.getBoundingClientRect();
+    if (state.dest) state.dest.hidden = true;
+    await flyGhost(state, rect, collapsedDest ? { scale: 0.3, opacity: 0 } : {});
+    finishDrag(state);
+    const landed = blockEls.get(t.id);
+    if (landed && !collapsedDest) {
+      animate(landed, [
+        { transform: 'scale(1.06)', boxShadow: '0 0 0 3px var(--primary)' },
+        { transform: 'scale(1)', boxShadow: '0 0 0 0 transparent' },
+      ], { duration: 420, easing: 'ease-out' });
+    }
+    if (destSection) animate(destSection.head, [{ backgroundColor: 'color-mix(in srgb, var(--primary) 18%, transparent)' }, { backgroundColor: 'transparent' }], { duration: 700 });
+
+    try {
+      await request;
+    } catch (e) {
+      if (e.cancelled) return;
+      t.groupId = previous; // não deu certo: volta o bloco para onde estava
+      flip(() => renderBlocks({ force: true }));
+      $('loadError').hidden = false;
+      $('loadError').textContent = `Não foi possível mover "${t.name}": ${e.message}`;
+    }
+  }
+
+  // No celular, impede a página de rolar enquanto um bloco está sendo arrastado.
+  document.addEventListener('touchmove', (e) => { if (drag && drag.active) e.preventDefault(); }, { passive: false });
 
   function blockContent(t, note) {
     return [
@@ -189,7 +541,7 @@
   }
 
   function drawSparks() {
-    for (const node of document.querySelectorAll('#blocks .block')) {
+    for (const node of document.querySelectorAll('#groups .group:not(.collapsed) .block')) {
       const id = node.getAttribute('data-id');
       const points = (sparkData.series && sparkData.series[id]) || [];
       window.LatencyChart.render(node.querySelector('.spark'), points, sparkData, { compact: true });
@@ -387,6 +739,11 @@
     form.reset();
     clearErrors();
     $('formTitle').textContent = t ? 'Editar equipamento' : 'Adicionar equipamento';
+    $('groupSelect').replaceChildren(
+      el('option', { value: '' }, 'Sem grupo'),
+      ...groups.map((g) => el('option', { value: g.id }, g.name)),
+    );
+    form.groupId.value = t && t.groupId ? String(t.groupId) : '';
     if (t) {
       form.name.value = t.name;
       form.type.value = t.type || '';
@@ -431,7 +788,7 @@
     clearErrors();
     const body = {
       name: form.name.value, address: form.address.value, type: form.type.value,
-      checkType: form.checkType.value, port: form.port.value,
+      checkType: form.checkType.value, port: form.port.value, groupId: form.groupId.value || null,
     };
     if (!body.name.trim()) return fieldError('name', 'Informe o nome do equipamento.');
     if (!body.address.trim()) return fieldError('address', 'Informe o endereço.');
@@ -445,6 +802,227 @@
       followUp();
     } catch (err) {
       if (!err.cancelled) fieldError(err.field, err.message);
+    } finally {
+      btn.disabled = false;
+    }
+  });
+
+  // ---------- Grupos ----------
+  const groupsDialog = $('groupsDialog');
+  let openMembers = null; // id do grupo com a lista de serviços aberta
+
+  function groupsError(msg) {
+    $('groupsError').hidden = !msg;
+    $('groupsError').textContent = msg || '';
+  }
+
+  async function groupAction(fn) {
+    groupsError('');
+    try {
+      await fn();
+      await refresh();
+      renderGroupList();
+    } catch (e) {
+      if (!e.cancelled) groupsError(e.message);
+    }
+  }
+
+  function renderGroupList() {
+    const list = $('groupList');
+    // Não redesenha enquanto alguém digita um nome ou marca serviços (tempo real).
+    if (list.contains(document.activeElement) && document.activeElement.matches('input')) return;
+    $('groupsEmpty').hidden = groups.length > 0;
+    list.replaceChildren(...groups.map((g, i) => {
+      const members = targets.filter((t) => t.groupId === g.id);
+      const nameInput = el('input', { value: g.name, maxlength: 60, 'aria-label': `Nome do grupo ${g.name}` });
+      const rename = () => {
+        const name = nameInput.value.trim();
+        if (name && name !== g.name) groupAction(() => api('PUT', `/api/groups/${g.id}`, { name }));
+        else nameInput.value = g.name;
+      };
+      nameInput.addEventListener('change', rename);
+      nameInput.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); nameInput.blur(); } });
+      const row = el('li', { class: 'group-row' },
+        el('div', { class: 'group-row-main' },
+          nameInput,
+          el('span', { class: 'muted' }, `${members.length} ${members.length === 1 ? 'serviço' : 'serviços'}`),
+          el('button', { type: 'button', class: 'btn small ghost icon', title: 'Subir', 'aria-label': `Subir ${g.name}`, disabled: i === 0,
+            onclick: () => groupAction(() => api('POST', `/api/groups/${g.id}/move`, { direction: 'up' })) }, '↑'),
+          el('button', { type: 'button', class: 'btn small ghost icon', title: 'Descer', 'aria-label': `Descer ${g.name}`, disabled: i === groups.length - 1,
+            onclick: () => groupAction(() => api('POST', `/api/groups/${g.id}/move`, { direction: 'down' })) }, '↓'),
+          el('button', { type: 'button', class: 'btn small', 'aria-expanded': String(openMembers === g.id),
+            onclick: () => { openMembers = openMembers === g.id ? null : g.id; renderGroupList(); } }, 'Serviços'),
+          el('button', { type: 'button', class: 'btn small danger', onclick: () => {
+            if (confirm(`Excluir o grupo "${g.name}"? Os ${members.length} serviços dele ficam "Sem grupo" (nada é apagado).`)) {
+              if (openMembers === g.id) openMembers = null;
+              groupAction(() => api('DELETE', `/api/groups/${g.id}`));
+            }
+          } }, 'Excluir'),
+        ),
+      );
+      if (openMembers === g.id) row.append(membersPanel(g));
+      return row;
+    }));
+  }
+
+  /** Lista de todos os serviços com caixa de seleção: marcados ficam neste grupo. */
+  function membersPanel(g) {
+    const byName = [...targets].sort((a, b) => a.name.localeCompare(b.name, 'pt-BR'));
+    const groupName = (id) => (groups.find((x) => x.id === id) || {}).name;
+    const boxes = byName.map((t) => {
+      const other = t.groupId && t.groupId !== g.id ? groupName(t.groupId) : null;
+      return el('label', { class: 'check member' },
+        el('input', { type: 'checkbox', value: t.id, checked: t.groupId === g.id }),
+        el('span', {}, t.name, el('small', { class: 'muted' }, ` ${t.address}`), other ? el('small', { class: 'other-group' }, ` · hoje em ${other}`) : null),
+      );
+    });
+    const save = el('button', { type: 'button', class: 'btn primary small', onclick: () => {
+      const ids = boxes.map((b) => b.querySelector('input')).filter((i) => i.checked).map((i) => Number(i.value));
+      openMembers = null;
+      groupAction(() => api('PUT', `/api/groups/${g.id}/members`, { targetIds: ids }));
+    } }, 'Salvar serviços do grupo');
+    return el('div', { class: 'members' },
+      el('p', { class: 'hint' }, `Marque os serviços que ficam em "${g.name}". Um serviço fica em um grupo só: marcar aqui tira ele do grupo atual.`),
+      el('div', { class: 'member-list' }, ...boxes),
+      el('div', { class: 'members-actions' },
+        el('button', { type: 'button', class: 'btn small ghost', onclick: () => { openMembers = null; renderGroupList(); } }, 'Cancelar'),
+        save),
+    );
+  }
+
+  $('groupsBtn').addEventListener('click', () => {
+    groupsError('');
+    openMembers = null;
+    renderGroupList();
+    groupsDialog.showModal();
+    $('groupAddForm').name.focus();
+  });
+  $('groupsClose').addEventListener('click', () => groupsDialog.close());
+  $('groupAddForm').addEventListener('submit', (e) => {
+    e.preventDefault();
+    const input = e.currentTarget.name;
+    const name = input.value.trim();
+    if (!name) return groupsError('Informe o nome do grupo.');
+    groupAction(async () => {
+      const g = await api('POST', '/api/groups', { name });
+      input.value = '';
+      openMembers = g.id; // já abre a lista para escolher os serviços do grupo novo
+    });
+  });
+
+  // ---------- Alertas ----------
+  const alertsDialog = $('alertsDialog');
+  const alertsForm = $('alertsForm');
+  const removeChan = new Set();
+  const CHAN_LABEL = { telegram: 'Telegram', teams: 'Teams', webhook: 'Webhook' };
+
+  function alertsError(field, msg) {
+    alertsForm.querySelectorAll('.field-error').forEach((x) => (x.textContent = ''));
+    $('alertsError').hidden = true;
+    if (!msg) return;
+    const slot = field && alertsForm.querySelector(`.field-error[data-for="${field}"]`);
+    if (slot) {
+      slot.textContent = msg;
+      alertsForm[field].focus();
+    } else {
+      $('alertsError').hidden = false;
+      $('alertsError').textContent = msg;
+    }
+  }
+
+  function showLastSend(r) {
+    const p = $('lastSend');
+    if (!r) { p.hidden = true; return; }
+    p.hidden = false;
+    p.replaceChildren(
+      `Último envio (${when(r.at)}): `,
+      ...r.results.map((x, i) => el('span', { class: x.ok ? 'ok-text' : 'warn-text' },
+        `${i ? ' · ' : ''}${CHAN_LABEL[x.channel] || x.channel} ${x.ok ? 'OK' : `falhou (${x.error})`}`)),
+    );
+  }
+
+  function fillAlerts({ settings: s, lastResult }) {
+    removeChan.clear();
+    alertsError();
+    const status = (id, on, extra) => {
+      $(id).textContent = on ? `· configurado${extra ? ` (${extra})` : ''}` : '· não configurado';
+      $(id).className = `chan-status ${on ? 'on' : ''}`;
+    };
+    status('stTelegram', s.telegram.configured);
+    status('stTeams', s.teams.configured, s.teams.host);
+    status('stWebhook', s.webhook.configured, s.webhook.host);
+    alertsForm.telegramToken.value = '';
+    alertsForm.telegramToken.placeholder = s.telegram.configured ? 'configurado; deixe em branco para manter' : '123456789:ABC...';
+    alertsForm.telegramChatId.value = s.telegram.chatId;
+    alertsForm.teamsUrl.value = '';
+    alertsForm.teamsUrl.placeholder = s.teams.configured ? 'configurado; deixe em branco para manter' : 'https://...logic.azure.com/...';
+    alertsForm.webhookUrl.value = '';
+    alertsForm.webhookUrl.placeholder = s.webhook.configured ? 'configurado; deixe em branco para manter' : 'https://hooks.slack.com/...';
+    alertsForm.delayMinutes.value = s.delayMinutes;
+    alertsForm.notifyRecovery.checked = s.notifyRecovery;
+    alertsForm.notifyStart.checked = s.notifyStart;
+    for (const b of alertsForm.querySelectorAll('.remove-chan')) {
+      b.hidden = !s[b.dataset.chan].configured;
+      b.textContent = `Remover ${CHAN_LABEL[b.dataset.chan]}`;
+    }
+    showLastSend(lastResult);
+  }
+
+  async function saveAlerts() {
+    const body = {
+      telegramChatId: alertsForm.telegramChatId.value,
+      delayMinutes: alertsForm.delayMinutes.value === '' ? 0 : Number(alertsForm.delayMinutes.value),
+      notifyRecovery: alertsForm.notifyRecovery.checked,
+      notifyStart: alertsForm.notifyStart.checked,
+    };
+    for (const k of ['telegramToken', 'teamsUrl', 'webhookUrl']) {
+      if (alertsForm[k].value.trim()) body[k] = alertsForm[k].value.trim();
+    }
+    if (removeChan.has('telegram')) { body.telegramToken = null; body.telegramChatId = ''; }
+    if (removeChan.has('teams')) body.teamsUrl = null;
+    if (removeChan.has('webhook')) body.webhookUrl = null;
+    fillAlerts(await api('PUT', '/api/alerts', body));
+  }
+
+  $('alertsBtn').addEventListener('click', async () => {
+    try {
+      fillAlerts(await api('GET', '/api/alerts'));
+      alertsDialog.showModal();
+    } catch (e) {
+      if (!e.cancelled) alert(e.message);
+    }
+  });
+  $('alertsCancel').addEventListener('click', () => alertsDialog.close());
+  alertsForm.addEventListener('click', (e) => {
+    const b = e.target.closest('.remove-chan');
+    if (!b) return;
+    removeChan.add(b.dataset.chan);
+    b.textContent = `${CHAN_LABEL[b.dataset.chan]} será removido ao salvar`;
+  });
+  alertsForm.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const btn = $('alertsSave');
+    btn.disabled = true;
+    try {
+      await saveAlerts();
+      $('lastSend').hidden = false;
+      $('lastSend').replaceChildren(el('span', { class: 'ok-text' }, 'Configuração salva.'));
+    } catch (err) {
+      if (!err.cancelled) alertsError(err.field, err.message);
+    } finally {
+      btn.disabled = false;
+    }
+  });
+  $('alertsTest').addEventListener('click', async (e) => {
+    const btn = e.currentTarget;
+    btn.disabled = true;
+    try {
+      await saveAlerts(); // testa o que está na tela
+      $('lastSend').hidden = false;
+      $('lastSend').textContent = 'Enviando…';
+      showLastSend(await api('POST', '/api/alerts/test'));
+    } catch (err) {
+      if (!err.cancelled) alertsError(err.field, err.message);
     } finally {
       btn.disabled = false;
     }
@@ -488,6 +1066,7 @@
     });
     es.addEventListener('error', () => {
       setLive('off');
+      if (!wasDown) { clearTimeout(refreshTimer); refreshTimer = setTimeout(refresh, 1500); } // confere logo se o servidor caiu
       wasDown = true;
     });
     es.addEventListener('change', () => {
@@ -503,6 +1082,7 @@
       $('subtitle').textContent =
         `Teste a cada ${Math.round(config.intervalMs / 1000)} s · timeout ${Math.round(config.timeoutMs / 1000)} s (HTTP ${Math.round((config.httpTimeoutMs || 10000) / 1000)} s)`;
       $('logoutBtn').hidden = !config.loginEnabled;
+      $('alertsBtn').hidden = !config.alertsAvailable;
     } catch { /* usa padrões */ }
     refresh();
     connectLive();

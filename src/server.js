@@ -4,8 +4,10 @@ const express = require('express');
 const { ValidationError, validateFields, assertAllowed, TYPES } = require('./validation');
 const { displayStatus } = require('./monitor');
 const { createAuth } = require('./auth');
+const { loadSettings, mergeSettings, publicSettings } = require('./alerts');
+const { computeAvailability } = require('./report');
 
-function createApp({ store, monitor, config, allowList, lookup }) {
+function createApp({ store, monitor, config, allowList, lookup, alerter = null }) {
   const app = express();
   app.disable('x-powered-by');
   app.use(express.json({ limit: '10kb' }));
@@ -24,6 +26,7 @@ function createApp({ store, monitor, config, allowList, lookup }) {
       name: t.name,
       address: t.address,
       checkType: t.check_type || 'ping',
+      groupId: t.group_id ?? null,
       type: t.type,
       paused: !!t.paused,
       status: displayStatus(t, monitor.now().getTime(), config.staleMs),
@@ -51,6 +54,29 @@ function createApp({ store, monitor, config, allowList, lookup }) {
     }
   }
 
+  /** groupId vindo do formulário: vazio = sem grupo; senão precisa existir. */
+  function parseGroupId(raw) {
+    if (raw === undefined || raw === null || raw === '') return null;
+    const g = store.getGroup(Number(raw));
+    if (!g) throw new ValidationError('groupId', 'Grupo não encontrado. Recarregue a página.');
+    return g.id;
+  }
+
+  function validateGroupName(raw, exceptId) {
+    const name = String(raw ?? '').trim();
+    if (!name) throw new ValidationError('name', 'Informe o nome do grupo.');
+    if (name.length > 60) throw new ValidationError('name', 'O nome do grupo deve ter no máximo 60 caracteres.');
+    const other = store.findGroupByName(name);
+    if (other && other.id !== exceptId) throw new ValidationError('name', `Já existe um grupo chamado "${other.name}".`, 409);
+    return name;
+  }
+
+  function getGroupOr404(id) {
+    const g = store.getGroup(Number(id));
+    if (!g) throw new ValidationError(null, 'Grupo não encontrado.', 404);
+    return g;
+  }
+
   const api = express.Router();
 
   api.get('/config', (req, res) => {
@@ -62,10 +88,119 @@ function createApp({ store, monitor, config, allowList, lookup }) {
       httpTimeoutMs: config.httpTimeoutMs,
       failThreshold: config.failThreshold,
       types: TYPES,
+      alertsAvailable: !!alerter,
     });
   });
 
-  api.get('/health', (req, res) => res.json({ ok: true, time: nowIso() }));
+  // Saúde do monitor (sem login, para o vigia externo): 503 se os testes pararam de rodar.
+  api.get('/health', (req, res) => {
+    const active = store.listTargets().filter((t) => !t.paused);
+    const last = active.reduce((m, t) => (t.last_check_at && t.last_check_at > m ? t.last_check_at : m), '');
+    const stale = active.length > 0 && (!last || monitor.now().getTime() - Date.parse(last) > config.staleMs);
+    // Logo após iniciar ainda não há testes: dá um tempo antes de acusar problema.
+    const warmingUp = process.uptime() * 1000 < config.staleMs;
+    const ok = !stale || warmingUp;
+    res.status(ok ? 200 : 503).json({ ok, time: nowIso(), lastCheckAt: last || null, activeTargets: active.length });
+  });
+
+  // ---------- Grupos ----------
+  api.get('/groups', (req, res) => res.json({ groups: store.listGroups() }));
+
+  api.post('/groups', (req, res) => {
+    const name = validateGroupName(req.body?.name);
+    const id = store.insertGroup(name, nowIso());
+    monitor.notify(null, 'grupos');
+    res.status(201).json(store.getGroup(id));
+  });
+
+  api.put('/groups/:id', (req, res) => {
+    const g = getGroupOr404(req.params.id);
+    store.renameGroup(g.id, validateGroupName(req.body?.name, g.id));
+    monitor.notify(null, 'grupos');
+    res.json(store.getGroup(g.id));
+  });
+
+  api.post('/groups/:id/move', (req, res) => {
+    const g = getGroupOr404(req.params.id);
+    store.moveGroup(g.id, req.body?.direction === 'up' ? -1 : 1);
+    monitor.notify(null, 'grupos');
+    res.json({ groups: store.listGroups() });
+  });
+
+  api.put('/groups/:id/members', (req, res) => {
+    const g = getGroupOr404(req.params.id);
+    const raw = req.body?.targetIds;
+    if (!Array.isArray(raw) || raw.length > 1000) throw new ValidationError(null, 'Lista de serviços inválida.');
+    const ids = raw.map(Number);
+    if (ids.some((id) => !store.getTarget(id))) throw new ValidationError(null, 'Algum serviço da lista não existe mais. Recarregue a página.');
+    store.setGroupMembers(g.id, ids, nowIso());
+    monitor.notify(null, 'grupos');
+    res.json({ ok: true });
+  });
+
+  api.delete('/groups/:id', (req, res) => {
+    const g = getGroupOr404(req.params.id);
+    store.deleteGroup(g.id);
+    monitor.notify(null, 'grupos');
+    res.json({ ok: true });
+  });
+
+  // ---------- Alertas ----------
+  api.get('/alerts', (req, res) => {
+    if (!alerter) return res.json({ available: false });
+    res.json({ available: true, settings: publicSettings(loadSettings(store)), lastResult: alerter.lastResult });
+  });
+
+  api.put('/alerts', (req, res) => {
+    if (!alerter) throw new ValidationError(null, 'Alertas indisponíveis nesta instalação.', 404);
+    const next = mergeSettings(loadSettings(store), req.body || {});
+    store.setSetting('alerts', next);
+    res.json({ available: true, settings: publicSettings(next), lastResult: alerter.lastResult });
+  });
+
+  api.post('/alerts/test', async (req, res) => {
+    if (!alerter) throw new ValidationError(null, 'Alertas indisponíveis nesta instalação.', 404);
+    res.json(await alerter.sendTest());
+  });
+
+  // ---------- Relatório de disponibilidade ----------
+  api.get('/report', (req, res) => {
+    const nowMs = monitor.now().getTime();
+    const fromMs = Date.parse(req.query.from);
+    let toMs = Date.parse(req.query.to);
+    if (!Number.isFinite(fromMs) || !Number.isFinite(toMs) || fromMs >= toMs) {
+      throw new ValidationError(null, 'Período inválido.');
+    }
+    if (toMs - fromMs > 400 * 86400_000) throw new ValidationError(null, 'Escolha um período de até 1 ano.');
+    toMs = Math.min(toMs, nowMs);
+    const fromIso = new Date(fromMs).toISOString();
+    const toIso = new Date(Math.max(toMs, fromMs)).toISOString();
+    const stats = new Map(store.checkStats(fromIso, toIso).map((r) => [r.target_id, r]));
+    const groups = new Map(store.listGroups().map((g) => [g.id, g]));
+    const rows = store.listTargets()
+      .filter((t) => Date.parse(t.created_at) < toMs)
+      .map((t) => {
+        const a = computeAvailability(store.listEventsUntil(t.id, toIso), t.created_at, fromMs, Math.max(toMs, fromMs));
+        const c = stats.get(t.id);
+        const g = t.group_id ? groups.get(t.group_id) : null;
+        return {
+          id: t.id,
+          name: t.name,
+          address: t.address,
+          checkType: t.check_type || 'ping',
+          groupId: g ? g.id : null,
+          group: g ? g.name : null,
+          groupPosition: g ? g.position : Number.MAX_SAFE_INTEGER,
+          paused: !!t.paused,
+          ...a,
+          tests: c ? c.tests : 0,
+          okTests: c ? c.ok_tests : 0,
+          avgLatencyMs: c && c.avg_latency !== null ? Math.round(c.avg_latency * 10) / 10 : null,
+        };
+      })
+      .sort((x, y) => x.groupPosition - y.groupPosition || x.name.localeCompare(y.name, 'pt-BR'));
+    res.json({ from: fromIso, to: toIso, checksSince: store.oldestCheckAt(), retentionDays: config.checkRetentionDays, rows });
+  });
 
   api.get('/targets', (req, res) => {
     res.json({ serverTime: nowIso(), targets: store.listTargets().map(serialize) });
@@ -121,6 +256,7 @@ function createApp({ store, monitor, config, allowList, lookup }) {
 
   api.post('/targets', async (req, res) => {
     const data = validateFields(req.body);
+    data.groupId = parseGroupId(req.body?.groupId);
     assertUnique(data.address);
     await assertAllowed(data.host, allowList, lookup);
     const now = nowIso();
@@ -139,8 +275,13 @@ function createApp({ store, monitor, config, allowList, lookup }) {
     const data = validateFields(req.body);
     const addressChanged = data.address !== t.address || data.checkType !== (t.check_type || 'ping');
     const now = nowIso();
-    const fields = { name: data.name, type: data.type };
+    const groupId = 'groupId' in (req.body || {}) ? parseGroupId(req.body.groupId) : (t.group_id ?? null);
+    const fields = { name: data.name, type: data.type, group_id: groupId };
     const changes = [];
+    if (groupId !== (t.group_id ?? null)) {
+      const gName = (id) => (id ? store.getGroup(id)?.name || '?' : 'sem grupo');
+      changes.push(`grupo ${gName(t.group_id)} → ${gName(groupId)}`);
+    }
     if (data.name !== t.name) changes.push(`nome "${t.name}" → "${data.name}"`);
     if ((data.type || null) !== (t.type || null)) changes.push(`tipo ${t.type || '—'} → ${data.type || '—'}`);
     if (addressChanged) {
@@ -171,6 +312,17 @@ function createApp({ store, monitor, config, allowList, lookup }) {
       else monitor.restart(t.id);
     }
     monitor.notify(t.id, 'edicao');
+    res.json(serialize(store.getTarget(t.id)));
+  });
+
+  // Muda só o grupo do serviço (usado ao arrastar o bloco para outro grupo no painel).
+  api.post('/targets/:id/group', (req, res) => {
+    const t = getOr404(req.params.id);
+    const groupId = parseGroupId(req.body?.groupId);
+    if (groupId !== (t.group_id ?? null)) {
+      store.updateTarget(t.id, { group_id: groupId }, nowIso());
+      monitor.notify(t.id, 'grupos');
+    }
     res.json(serialize(store.getTarget(t.id)));
   });
 

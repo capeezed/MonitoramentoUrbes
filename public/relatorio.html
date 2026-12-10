@@ -1,0 +1,79 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Relatório de disponibilidade · Monitoramento de Serviços</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body class="report-page">
+  <header class="top">
+    <div>
+      <h1>Relatório de disponibilidade</h1>
+      <p class="sub" id="periodLabel">Monitoramento de Serviços</p>
+    </div>
+    <div class="top-actions no-print">
+      <a class="btn ghost" href="/">← Painel</a>
+    </div>
+  </header>
+
+  <main>
+    <form class="report-controls card no-print" id="periodForm">
+      <label class="field">
+        <span>Período</span>
+        <select name="preset" id="preset">
+          <option value="this-month">Este mês</option>
+          <option value="last-month">Mês passado</option>
+          <option value="7d">Últimos 7 dias</option>
+          <option value="30d">Últimos 30 dias</option>
+          <option value="custom">Personalizado</option>
+        </select>
+      </label>
+      <label class="field custom-range">
+        <span>De</span>
+        <input type="date" name="from" id="fromDate">
+      </label>
+      <label class="field custom-range">
+        <span>Até (inclusive)</span>
+        <input type="date" name="to" id="toDate">
+      </label>
+      <div class="report-buttons">
+        <button type="submit" class="btn primary">Gerar</button>
+        <button type="button" class="btn ghost" id="csvBtn" disabled>Exportar planilha (CSV)</button>
+        <button type="button" class="btn ghost" id="printBtn" disabled>Imprimir / PDF</button>
+      </div>
+    </form>
+
+    <div class="banner error" id="reportError" hidden></div>
+
+    <section class="report-summary" id="reportSummary" aria-label="Resumo do período"></section>
+
+    <section class="card report-table-wrap">
+      <table class="report-table" id="reportTable">
+        <thead>
+          <tr>
+            <th scope="col">Serviço</th>
+            <th scope="col" class="num">Disponibilidade</th>
+            <th scope="col" class="num">Quedas</th>
+            <th scope="col" class="num">Tempo fora</th>
+            <th scope="col" class="num">Maior queda</th>
+            <th scope="col" class="num">Latência média</th>
+            <th scope="col" class="num">Testes (falhas)</th>
+          </tr>
+        </thead>
+        <tbody id="reportBody"></tbody>
+      </table>
+      <p class="empty" id="reportEmpty" hidden>Nenhum serviço monitorado neste período.</p>
+    </section>
+
+    <section class="report-notes muted" id="reportNotes">
+      <p><strong>Como ler:</strong> <em>Disponibilidade</em> = tempo em que o serviço respondeu ÷ tempo monitorado (sem contar o tempo pausado e o anterior ao cadastro).
+        Uma <em>queda</em> é um período confirmado como <strong>Sem resposta</strong> (falhas seguidas até atingir o limite) até o serviço voltar.
+        Falhas isoladas não contam como queda, mas aparecem em <em>Testes (falhas)</em>.</p>
+      <p id="retentionNote"></p>
+    </section>
+  </main>
+
+  <script src="relatorio.js"></script>
+</body>
+</html>

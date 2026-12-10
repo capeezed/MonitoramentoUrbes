@@ -495,3 +495,248 @@ test('8.8.8.8 só é aceito quando incluído em ALLOWED_NETWORKS', async () => {
   await assert.rejects(assertAllowed('8.8.8.8', buildAllowList('172.16.0.0/12')), /fora das redes autorizadas/);
   await assertAllowed('8.8.8.8', buildAllowList('172.16.0.0/12,8.8.8.8/32,8.8.4.4/32'));
 });
+
+// ---------- Grupos ----------
+
+test('grupos: criar, atribuir serviços, renomear, ordenar e excluir (serviços ficam sem grupo)', async () => {
+  const env = setup();
+  const { server, req } = await listen(env.app);
+  try {
+    const links = (await req('POST', '/api/groups', { name: 'Links' })).body;
+    const pabx = (await req('POST', '/api/groups', { name: 'PABX' })).body;
+    assert.equal((await req('POST', '/api/groups', { name: 'links' })).status, 409); // nome repetido (sem diferenciar maiúsculas)
+    assert.equal((await req('POST', '/api/groups', { name: '  ' })).status, 400);
+
+    const a = (await req('POST', '/api/targets', { name: 'Vivo', address: '10.0.0.40', groupId: links.id })).body;
+    assert.equal(a.groupId, links.id);
+    const b = (await req('POST', '/api/targets', { name: 'PABX TSA', address: '10.0.0.41' })).body;
+    assert.equal(b.groupId, null);
+    assert.equal((await req('POST', '/api/targets', { name: 'X', address: '10.0.0.42', groupId: 999 })).status, 400);
+
+    // Lista de membros: b entra em PABX
+    assert.equal((await req('PUT', `/api/groups/${pabx.id}/members`, { targetIds: [b.id] })).status, 200);
+    let ts = (await req('GET', '/api/targets')).body.targets;
+    assert.equal(ts.find((t) => t.id === b.id).groupId, pabx.id);
+
+    // Editar sem mandar groupId mantém o grupo; mandar vazio tira do grupo (e registra no histórico)
+    await req('PUT', `/api/targets/${b.id}`, { name: 'PABX TSA 2', address: '10.0.0.41' });
+    assert.equal(env.store.getTarget(b.id).group_id, pabx.id);
+    await req('PUT', `/api/targets/${b.id}`, { name: 'PABX TSA 2', address: '10.0.0.41', groupId: '' });
+    assert.equal(env.store.getTarget(b.id).group_id, null);
+    assert.match(env.store.listEvents({ targetId: b.id })[0].detail, /grupo PABX → sem grupo/);
+
+    await req('PUT', `/api/groups/${pabx.id}`, { name: 'Telefonia' });
+    await req('POST', `/api/groups/${pabx.id}/move`, { direction: 'up' });
+    assert.deepEqual((await req('GET', '/api/groups')).body.groups.map((g) => g.name), ['Telefonia', 'Links']);
+
+    assert.equal((await req('DELETE', `/api/groups/${links.id}`)).status, 200);
+    assert.equal(env.store.getTarget(a.id).group_id, null); // serviço continua existindo, sem grupo
+    assert.equal((await req('DELETE', `/api/groups/${links.id}`)).status, 404);
+  } finally {
+    env.monitor.stop();
+    server.close();
+  }
+});
+
+// ---------- Alertas ----------
+
+const { Alerter, mergeSettings, publicSettings, loadSettings } = require('../src/alerts');
+
+function fakeFetch() {
+  const calls = [];
+  const fn = async (url, opts) => {
+    calls.push({ url, body: JSON.parse(opts.body) });
+    return { ok: true, status: 200, json: async () => ({}) };
+  };
+  fn.calls = calls;
+  return fn;
+}
+
+test('alertas: queda e retorno vão para Telegram, Teams e webhook; token nunca volta para o painel', async () => {
+  const env = setup();
+  const fetchImpl = fakeFetch();
+  const alerter = new Alerter({ store: env.store, monitor: env.monitor, fetchImpl, log: { error() {} } });
+  env.store.setSetting('alerts', mergeSettings(loadSettings(env.store), {
+    telegramToken: '123456789:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA', telegramChatId: '-1001234567890',
+    teamsUrl: 'https://exemplo.logic.azure.com/workflows/abc', webhookUrl: 'https://hooks.exemplo.com/x',
+  }));
+  const pub = publicSettings(loadSettings(env.store));
+  assert.equal(JSON.stringify(pub).includes('AAAAAAAA'), false);
+  assert.equal(JSON.stringify(pub).includes('/workflows/abc'), false);
+  assert.equal(pub.telegram.configured, true);
+  assert.equal(pub.teams.host, 'exemplo.logic.azure.com');
+
+  const g = env.store.insertGroup('Sistemas', new Date().toISOString());
+  const id = env.store.insertTarget({ name: 'API de Recarga', address: '10.0.0.50', groupId: g }, new Date().toISOString());
+  env.queue.set('10.0.0.50', [FAIL, FAIL, FAIL, OK]);
+  alerter.start();
+  env.monitor.start();
+  try {
+    await waitFor(() => fetchImpl.calls.length >= 6);
+    const tg = fetchImpl.calls.filter((c) => c.url.includes('api.telegram.org'));
+    assert.match(tg[0].body.text, /SEM RESPOSTA: API de Recarga/);
+    assert.match(tg[0].body.text, /Grupo: Sistemas/);
+    assert.equal(tg[0].body.chat_id, '-1001234567890');
+    assert.match(tg[1].body.text, /VOLTOU: API de Recarga/);
+    const teams = fetchImpl.calls.find((c) => c.url.includes('logic.azure.com'));
+    assert.equal(teams.body.attachments[0].contentType, 'application/vnd.microsoft.card.adaptive');
+    const hook = fetchImpl.calls.find((c) => c.url.includes('hooks.exemplo.com'));
+    assert.equal(hook.body.service.id, id);
+    assert.equal(alerter.lastResult.results.every((r) => r.ok), true);
+  } finally {
+    alerter.stop();
+    env.monitor.stop();
+  }
+});
+
+test('alertas: com tempo mínimo, serviço que volta antes não gera nenhuma mensagem', async () => {
+  const env = setup();
+  const fetchImpl = fakeFetch();
+  const alerter = new Alerter({ store: env.store, monitor: env.monitor, fetchImpl, log: { error() {} } });
+  env.store.setSetting('alerts', mergeSettings(loadSettings(env.store), { webhookUrl: 'https://hooks.exemplo.com/x', delayMinutes: 5 }));
+  env.store.insertTarget({ name: 'Oscila', address: '10.0.0.51' }, new Date().toISOString());
+  env.queue.set('10.0.0.51', [FAIL, FAIL, FAIL, OK]);
+  alerter.start();
+  env.monitor.start();
+  try {
+    await waitFor(() => env.store.listEvents().some((e) => e.type === 'retorno'));
+    await sleep(50);
+    assert.equal(fetchImpl.calls.length, 0);
+    assert.equal(alerter.pending.size, 0);
+  } finally {
+    alerter.stop();
+    env.monitor.stop();
+  }
+});
+
+test('alertas: validação das configurações e API sem expor segredos', async () => {
+  assert.throws(() => mergeSettings({}, { telegramToken: 'abc' }), /Token do bot inválido/);
+  assert.throws(() => mergeSettings({}, { telegramToken: '123456789:AAAAAAAAAAAAAAAAAAAAAAAAA' }), /Chat ID/);
+  assert.throws(() => mergeSettings({}, { teamsUrl: 'ftp://x' }), /https/);
+  assert.throws(() => mergeSettings({}, { delayMinutes: 500 }), /0 a 120/);
+  // vazio mantém, null remove
+  const s = mergeSettings({ webhookUrl: 'https://a.com/x' }, { webhookUrl: '' });
+  assert.equal(s.webhookUrl, 'https://a.com/x');
+  assert.equal(mergeSettings(s, { webhookUrl: null }).webhookUrl, '');
+
+  const env = setup();
+  const fetchImpl = fakeFetch();
+  const alerter = new Alerter({ store: env.store, monitor: env.monitor, fetchImpl, log: { error() {} } });
+  const app = createApp({ store: env.store, monitor: env.monitor, config: env.config, allowList: buildAllowList('10.0.0.0/8'), alerter });
+  const { server, req } = await listen(app);
+  try {
+    assert.equal((await req('POST', '/api/alerts/test')).status, 400); // nenhum canal
+    const put = await req('PUT', '/api/alerts', { webhookUrl: 'https://hooks.exemplo.com/segredo', delayMinutes: 3 });
+    assert.equal(put.status, 200);
+    assert.equal(JSON.stringify(put.body).includes('segredo'), false);
+    assert.equal(put.body.settings.delayMinutes, 3);
+    const t = await req('POST', '/api/alerts/test');
+    assert.equal(t.status, 200);
+    assert.equal(t.body.results[0].ok, true);
+    assert.match(fetchImpl.calls[0].body.text, /Teste de alerta/);
+  } finally {
+    server.close();
+  }
+});
+
+// ---------- Relatório ----------
+
+const { computeAvailability } = require('../src/report');
+
+test('relatório: disponibilidade, quedas, maior queda e tempo pausado', () => {
+  const base = Date.parse('2026-01-01T00:00:00.000Z');
+  const at = (h) => new Date(base + h * 3600_000).toISOString();
+  const events = [
+    { type: 'cadastro', at: at(0) },
+    { type: 'sem_resposta', at: at(10) }, { type: 'retorno', at: at(11) },   // 1 h fora
+    { type: 'pausa', at: at(20) }, { type: 'reativacao', at: at(30) },       // 10 h pausado (não conta)
+    { type: 'sem_resposta', at: at(40) }, { type: 'pausa', at: at(41) },     // 1 h fora, depois pausado
+    { type: 'reativacao', at: at(43) }, { type: 'retorno', at: at(45) },     // +2 h fora
+  ];
+  const r = computeAvailability(events, at(0), base, base + 100 * 3600_000);
+  assert.equal(r.monitoredMs, (100 - 10 - 2) * 3600_000);
+  assert.equal(r.downMs, 4 * 3600_000);
+  assert.equal(r.outages, 2);
+  assert.equal(r.longestMs, 3 * 3600_000);
+  assert.ok(Math.abs(r.availability - (1 - 4 / 88)) < 1e-9);
+  assert.equal(r.downAtEnd, false);
+
+  // Período que começa no meio de uma queda e termina com ela aberta
+  const open = computeAvailability([{ type: 'sem_resposta', at: at(5) }], at(0), base + 6 * 3600_000, base + 8 * 3600_000);
+  assert.equal(open.downMs, 2 * 3600_000);
+  assert.equal(open.availability, 0);
+  assert.equal(open.downAtEnd, true);
+  // Troca de endereço encerra a queda (texto atual e de versões anteriores)
+  for (const detail of ['Alterado: verificação ping 10.0.0.1 → ping 10.0.0.2', 'Alterado: endereço 10.0.0.1 → 10.0.0.2']) {
+    const e = computeAvailability([{ type: 'sem_resposta', at: at(1) }, { type: 'edicao', at: at(2), detail }], at(0), base, base + 10 * 3600_000);
+    assert.equal(e.downMs, 3600_000);
+    assert.equal(e.downAtEnd, false);
+  }
+  // Edição só de nome não encerra
+  const n = computeAvailability([{ type: 'sem_resposta', at: at(1) }, { type: 'edicao', at: at(2), detail: 'Alterado: nome "a" → "b"' }], at(0), base, base + 10 * 3600_000);
+  assert.equal(n.downAtEnd, true);
+  // Antes do cadastro não conta
+  const late = computeAvailability([], at(50), base, base + 100 * 3600_000);
+  assert.equal(late.monitoredMs, 50 * 3600_000);
+});
+
+test('relatório: API agrupa por grupo e usa os testes do período', async () => {
+  const env = setup();
+  const { server, req } = await listen(env.app);
+  try {
+    const now = Date.now();
+    const iso = (msAgo) => new Date(now - msAgo).toISOString();
+    const g = env.store.insertGroup('Links', iso(0));
+    const a = env.store.insertTarget({ name: 'Vivo', address: '10.0.0.60', groupId: g }, iso(10 * 3600_000));
+    env.store.insertTarget({ name: 'AD', address: '10.0.0.61' }, iso(10 * 3600_000));
+    env.store.addEvent(a, 'sem_resposta', iso(5 * 3600_000), '10.0.0.60', 'x');
+    env.store.addEvent(a, 'retorno', iso(4 * 3600_000), '10.0.0.60', 'y');
+    env.store.addCheck(a, iso(60_000), true, 10, null, '10.0.0.60');
+    env.store.addCheck(a, iso(50_000), false, null, 'erro', '10.0.0.60');
+    const r = await req('GET', `/api/report?from=${iso(10 * 3600_000)}&to=${iso(0)}`);
+    assert.equal(r.status, 200);
+    assert.deepEqual(r.body.rows.map((x) => x.name), ['Vivo', 'AD']); // grupos primeiro, "sem grupo" no fim
+    const vivo = r.body.rows[0];
+    assert.equal(vivo.group, 'Links');
+    assert.equal(vivo.outages, 1);
+    assert.ok(Math.abs(vivo.downMs - 3600_000) < 2000);
+    assert.equal(vivo.tests, 2);
+    assert.equal(vivo.okTests, 1);
+    assert.equal(vivo.avgLatencyMs, 10);
+    assert.equal((await req('GET', '/api/report?from=x&to=y')).status, 400);
+  } finally {
+    server.close();
+  }
+});
+
+test('health: responde 200 com o último teste (público, usado pelo vigia)', async () => {
+  const env = setup(':memory:', { adminToken: 'segredo' });
+  const { server, req } = await listen(env.app);
+  try {
+    const r = await req('GET', '/api/health');
+    assert.equal(r.status, 200);
+    assert.equal(r.body.ok, true);
+    assert.equal('activeTargets' in r.body, true);
+  } finally {
+    server.close();
+  }
+});
+
+test('grupos: arrastar bloco muda só o grupo do serviço', async () => {
+  const env = setup();
+  const { server, req } = await listen(env.app);
+  try {
+    const g = (await req('POST', '/api/groups', { name: 'Rede' })).body;
+    const t = (await req('POST', '/api/targets', { name: 'Gateway', address: '10.0.0.70' })).body;
+    const moved = await req('POST', `/api/targets/${t.id}/group`, { groupId: g.id });
+    assert.equal(moved.status, 200);
+    assert.equal(moved.body.groupId, g.id);
+    assert.equal(moved.body.name, 'Gateway');
+    assert.equal((await req('POST', `/api/targets/${t.id}/group`, { groupId: null })).body.groupId, null);
+    assert.equal((await req('POST', `/api/targets/${t.id}/group`, { groupId: 999 })).status, 400);
+    assert.equal((await req('POST', '/api/targets/999/group', { groupId: g.id })).status, 404);
+  } finally {
+    env.monitor.stop();
+    server.close();
+  }
+});
